@@ -591,6 +591,16 @@ function buildNewTranslationsForNs (
   // This ensures that locale-specific forms (like _few, _many) added by translators are preserved.
   if (locale !== primaryLanguage && removeUnusedKeys) {
     const existingKeys = getNestedKeys(existingTranslations, keySeparator ?? '.')
+    // Plural base of every extracted key (first matching plural suffix stripped), built once
+    // so the per-existing-key check below is a Set lookup instead of an O(keys) scan.
+    const extractedPluralBases = new Set(filteredKeys.map(({ key }) => {
+      for (const form of pluralForms) {
+        if (key.endsWith(`${pluralSeparator}${form}`)) {
+          return key.slice(0, -(pluralSeparator.length + form.length))
+        }
+      }
+      return key
+    }))
 
     for (const existingKey of existingKeys) {
       // Check if this is a plural form variant (ends with _form)
@@ -609,16 +619,7 @@ function buildNewTranslationsForNs (
 
       if (isPluralForm && foundForm) {
         // Check if the base key is in our filtered keys (meaning it's a plural key we're handling)
-        const isBaseInExtracted = filteredKeys.some(({ key }) => {
-          let extractedBase = key
-          for (const form of pluralForms) {
-            if (extractedBase.endsWith(`${pluralSeparator}${form}`)) {
-              extractedBase = extractedBase.slice(0, -(pluralSeparator.length + form.length))
-              break
-            }
-          }
-          return extractedBase === baseKey
-        })
+        const isBaseInExtracted = extractedPluralBases.has(baseKey)
 
         if (isBaseInExtracted) {
           // This is a plural form for a key we're handling.
@@ -639,6 +640,9 @@ function buildNewTranslationsForNs (
   // This ensures that optional _zero forms are not removed when they exist
   if (removeUnusedKeys) {
     const existingKeys = getNestedKeys(existingTranslations, keySeparator ?? '.')
+    // Each extracted key with its last pluralSeparator segment dropped, built once (see above).
+    const extractedSplitBases = new Set(filteredKeys.map(({ key }) =>
+      key.split(pluralSeparator).slice(0, -1).join(pluralSeparator)))
     for (const existingKey of existingKeys) {
       // Check if this is a _zero form that should be preserved
       const keyParts = existingKey.split(pluralSeparator)
@@ -647,11 +651,7 @@ function buildNewTranslationsForNs (
       if (lastPart === 'zero') {
         // Check if the base plural key exists in our extracted keys
         const baseKey = keyParts.slice(0, -1).join(pluralSeparator)
-        const hasBaseInExtracted = filteredKeys.some(({ key }) => {
-          const extractedParts = key.split(pluralSeparator)
-          const extractedBase = extractedParts.slice(0, -1).join(pluralSeparator)
-          return extractedBase === baseKey
-        })
+        const hasBaseInExtracted = extractedSplitBases.has(baseKey)
 
         if (hasBaseInExtracted) {
           // Preserve the existing _zero form
