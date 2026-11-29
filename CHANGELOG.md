@@ -44,6 +44,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   an equivalent get a warning, so the first `extract` after the migration no longer deletes translations. Thanks
   @mokshupadhyay ([#367](https://github.com/i18next/i18next-cli/issues/367),
   [#368](https://github.com/i18next/i18next-cli/pull/368))
+- fix: `extract` with `removeUnusedKeys` no longer slows down quadratically with the number of keys in the plural-form
+  and `_zero` preserve passes: the extracted base keys are looked up in a Set built once per namespace instead of being
+  scanned per existing key, and the written files are byte-identical (10,000 `t()` calls: 24 s before, 0.6 s now).
+  Thanks @ca057 ([#355](https://github.com/i18next/i18next-cli/issues/355),
+  [#369](https://github.com/i18next/i18next-cli/pull/369))
 
 ## 1.95.7
 
