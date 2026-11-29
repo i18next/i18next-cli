@@ -516,6 +516,44 @@ describe('plural form preservation across locales with --sync-primary', () => {
     expect(ru.translation.status.active_many).toEqual('{{count}} активных')
   })
 
+  it('should keep a translator-added plural form outside the locale CLDR set in non-primary locales only', async () => {
+    // `pl` has no `two` category, so the normal flow never generates `_two`; only the
+    // non-primary preserve pass keeps it. The primary locale drops it as unused.
+    await fs.writeFile(join(tempDir, 'src', 'Status.tsx'), `
+      import { useTranslation } from 'react-i18next';
+      export const Status = ({ count }: { count: number }) => {
+        const { t } = useTranslation();
+        return <div>{t('status.active', { count })}</div>;
+      };
+    `)
+
+    const config: I18nextToolkitConfig = {
+      locales: ['en', 'pl'],
+      extract: {
+        input: normalizePath(join(tempDir, 'src/*.{ts,tsx,cts,mts}')),
+        output: normalizePath(join(tempDir, 'locales/{{language}}.json')),
+        removeUnusedKeys: true,
+      },
+    }
+
+    await runExtractor(config, { isDryRun: false })
+
+    const enPath = join(tempDir, 'locales', 'en.json')
+    const plPath = join(tempDir, 'locales', 'pl.json')
+    for (const path of [enPath, plPath]) {
+      const json = JSON.parse(await fs.readFile(path, 'utf-8'))
+      json.translation.status.active_two = 'two'
+      await fs.writeFile(path, JSON.stringify(json, null, 2), 'utf-8')
+    }
+
+    await runExtractor(config, { isDryRun: false, syncPrimaryWithDefaults: true })
+
+    const en = JSON.parse(await fs.readFile(enPath, 'utf-8'))
+    const pl = JSON.parse(await fs.readFile(plPath, 'utf-8'))
+    expect(pl.translation.status.active_two).toBe('two')
+    expect(en.translation.status.active_two).toBeUndefined()
+  })
+
   it('should extract _zero key when defaultValue_zero is provided in t() options', async () => {
     // i18next supports a special _zero form: "We provide the ability to have
     // special translation for {count: 0}". This is NOT part of standard CLDR
