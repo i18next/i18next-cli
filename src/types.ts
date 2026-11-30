@@ -311,7 +311,9 @@ export interface I18nextToolkitConfig {
 
   /** Configuration options for linter */
   lint?: {
-    /** A list of JSX attribute names to ignore when linting for hardcoded strings. */
+    /** A list of JSX attribute names to ignore when linting for hardcoded strings.
+     * A name with a `*` is a pattern matched against the attribute name as written (`'data-*'`);
+     * a plain name is matched case-insensitively. */
     ignoredAttributes?: string[];
 
     /** A list of JSX tag names whose content should be ignored when linting (e.g., 'code', 'pre'). */
@@ -322,6 +324,9 @@ export interface I18nextToolkitConfig {
      * If not provided (and no `extract.acceptedAttributes` is set), the linter will fall back to a recommended
      * built-in accepted-list of common translatable attributes (e.g. `alt`, `title`, `placeholder`, `aria-label`, ...).
      * The recommended list: https://www.i18next.com/cli/configuration#extending-the-recommended-lint-tags-and-attributes
+     *
+     * In the array form, a name with a `*` is a pattern matched against the attribute name as written
+     * (`'*Label'` matches `applyButtonLabel`); a plain name is matched case-insensitively.
      *
      * Also takes the per-element object form described at `extract.acceptedAttributes` (here for `lint` only).
      */
