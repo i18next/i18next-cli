@@ -49,6 +49,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   scanned per existing key, and the written files are byte-identical (10,000 `t()` calls: 24 s before, 0.6 s now).
   Thanks @ca057 ([#355](https://github.com/i18next/i18next-cli/issues/355),
   [#369](https://github.com/i18next/i18next-cli/pull/369))
+- fix(localize): the setup text, the agent prompt and the hint after an incomplete download say that a new Locize
+  project translates a first handful of texts right away with its starter credits, and what to do once they are used
+  up; before, they said translations run only once the project is subscribed or an AI/MT provider is configured
 
 ## 1.95.7
 

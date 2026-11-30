@@ -199,14 +199,18 @@ all commands.
    any write-capable API key works; the target languages from
    i18next.config.ts are created automatically on the first sync.
    Auto-translation and quality estimation are enabled by default for new
-   projects; translations run once the project is subscribed or an AI/MT
-   provider is configured). Export both as environment variables.
+   projects, and a new project includes a small amount of starter credits,
+   so a first handful of translations runs right away; anything beyond
+   needs a subscription or a configured AI/MT provider). Export both as
+   environment variables.
 6. Translate & deliver (Locize only):
    `npx i18next-cli locize-sync --auto-translate true`
    then `npx i18next-cli locize-download` to pull the AI translations, and
    `npx i18next-cli status` to confirm all languages are (near) 100%.
    AI translation is asynchronous; if targets are still empty, wait a minute
-   and re-run locize-download.
+   and re-run locize-download. If they stay empty, the starter credits are
+   used up: tell the developer that further translation needs a subscription
+   or a configured AI/MT provider.
 7. Optionally (Locize only) switch runtime loading to i18next-locize-backend
    (CDN delivery, so translation fixes go live without redeploying).
    NEVER put the API key in client-side code; the CDN only needs the

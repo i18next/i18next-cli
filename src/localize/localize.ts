@@ -373,9 +373,10 @@ export async function runLocalize (options: LocalizeOptions = {}, configPath?: s
     2. Create a project.
        Your target languages (${config.locales.join(', ')}) are created
        automatically on the first sync. Auto-translate and Quality Estimation
-       are on by default for new projects: translations with confidence scores
-       arrive automatically once the project is subscribed or an AI/MT provider
-       is configured; low-confidence ones are flagged for review.
+       are on by default for new projects, and a new project includes a small
+       amount of starter credits, so a first handful of translations arrives
+       right away. Anything beyond needs a subscription or a configured
+       AI/MT provider.
     3. Copy your Project ID and an API key from Project settings →
        "API, CDN, NOTIFICATIONS" tab (any write-capable key works).
 `)
@@ -513,7 +514,7 @@ export async function runLocalize (options: LocalizeOptions = {}, configPath?: s
 
   if (downloadFailed || (autoTranslate && completeness.length > 0 && !isComplete(completeness))) {
     warn('Translations may still be processing — run `i18next-cli locize-download` in a minute.')
-    console.log('      (On an unsubscribed trial, AI translation needs a subscription or a configured AI/MT provider — see Project settings.)')
+    console.log('      (If targets stay empty, the starter credits of the project may be used up: further translation needs a subscription or a configured AI/MT provider. The project overview in Locize shows the remaining credits.)')
   } else if (completeness.length > 0) {
     ok('All languages translated and downloaded.')
   }
