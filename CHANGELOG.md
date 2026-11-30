@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.96.0
 
 - fix(sync): empty plural forms a language needs beyond the primary's (`_many` in French, `_few`/`_many` in Russian)
   are kept instead of removed, so `extract` and `sync` no longer undo each other and `extract --ci` passes after
