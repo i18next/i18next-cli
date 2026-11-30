@@ -56,6 +56,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   to names, e.g. `'*Label'` for every prop ending in `Label`; a pattern matches the name as written (`'*Text'` matches
   `helperText`, not `context`), a plain name in any case. Thanks @mirsadmustedanagic for the idea and @mokshupadhyay
   ([#371](https://github.com/i18next/i18next-cli/issues/371), [#372](https://github.com/i18next/i18next-cli/pull/372))
+- fix(lint): `checkInterpolationParams` no longer requires the variables of a key nested with `$t()` in the key or
+  default value of the outer call (`t('You have $t(item_count, {"count": {{n}} })', { n })`), a regression in 1.91.3.
+  They come from the nested options or the call's own params, which now count as used
+  ([#373](https://github.com/i18next/i18next-cli/issues/373))
+- fix(lint): `checkInterpolationParams` checks the `defaultValue`, else the key, for a key whose primary value is
+  empty or missing, as i18next renders it with `returnEmptyString: false` (its default since 27), instead of the
+  empty string. `extract --sync-primary` writes `""` for natural-language keys, so these calls went unchecked
+  ([#374](https://github.com/i18next/i18next-cli/issues/374))
 
 ## 1.95.7
 
