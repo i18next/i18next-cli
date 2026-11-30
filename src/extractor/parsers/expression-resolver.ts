@@ -1,4 +1,4 @@
-import type { Expression, ObjectExpression, TsType, TemplateLiteral, TsTemplateLiteralType } from '@swc/core'
+import type { Expression, ObjectExpression, TSType, TemplateLiteral, TSTemplateLiteralType } from '@swc-next/core'
 import type { ASTVisitorHooks } from '../../types.js'
 import { dirname, relative, resolve } from 'node:path'
 import { unwrapParens } from './ast-utils.js'
@@ -18,7 +18,7 @@ const covers = (next: any, prev: any): boolean => {
 
 // `(x)`, `x as const`, `x as T`, `x satisfies T` -> `x`
 const unwrapExpr = (expr: any): any => {
-  while (['ParenthesisExpression', 'TsConstAssertion', 'TsAsExpression', 'TsSatisfiesExpression'].includes(expr?.type)) expr = expr.expression
+  while (['ParenthesizedExpression', 'TSAsExpression', 'TSSatisfiesExpression'].includes(expr?.type)) expr = expr.expression
   return expr
 }
 
@@ -45,7 +45,11 @@ export const nestedMembers = (members: Record<string, string[]> | undefined, nam
 
 // `{ a: … }`, `{ 'a': … }`, `{ 200: … }` -> 'a' / '200'
 const literalKey = (node: any): string | undefined =>
-  node?.type === 'Identifier' || node?.type === 'StringLiteral' ? node.value : node?.type === 'NumericLiteral' ? String(node.value) : undefined
+  node?.type === 'Identifier'
+    ? node.name
+    : (node?.type === 'Literal' && (typeof node.value === 'string' || typeof node.value === 'number'))
+        ? String(node.value)
+        : undefined
 
 // The member named `key` of a type's member list. Like `nestedMembers`, indexed once per
 // list, since `components['schemas'][X]` looks up one of thousands of schemas.
@@ -55,7 +59,7 @@ const memberByKey = (members: any[], key: string): any => {
   if (!index) {
     index = new Map()
     for (const m of members) {
-      const name = m?.type === 'TsPropertySignature' ? literalKey(m.key) : undefined
+      const name = m?.type === 'TSPropertySignature' ? literalKey(m.key) : undefined
       if (name !== undefined && !index.has(name)) index.set(name, m)
     }
     memberIndex.set(members, index)
@@ -70,26 +74,26 @@ const patternBindings = (pat: any, members: Record<string, string[]> | undefined
   !members
     ? []
     : (pat?.properties ?? []).flatMap((prop: any) => {
-        const key = literalKey(prop?.key)
-        let local = prop?.type === 'KeyValuePatternProperty' ? prop.value : prop?.key
+        if (prop?.type !== 'Property') return []
+        const key = literalKey(prop.key)
+        let local = prop.value
         if (local?.type === 'AssignmentPattern') local = local.left
         if (key === undefined) return []
         const values = members[key]?.length ? members[key] : undefined
         const nested = values ? undefined : nestedMembers(members, key)
         if (local?.type === 'ObjectPattern') return patternBindings(local, nested)
-        return local?.type === 'Identifier' && (values || nested) ? [{ name: local.value, values, members: nested }] : []
+        return local?.type === 'Identifier' && (values || nested) ? [{ name: local.name, values, members: nested }] : []
       })
 
 // The names a function parameter binds: `options`, `{ a, b: [c] } = {}`, `...rest`, `private d`
 const bindingNames = (pat: any): string[] => {
   switch (pat?.type) {
-    case 'Identifier': return [pat.value]
-    case 'Parameter': return bindingNames(pat.pat)
-    case 'TsParameterProperty': return bindingNames(pat.param)
+    case 'Identifier': return [pat.name]
+    case 'TSParameterProperty': return bindingNames(pat.parameter)
     case 'AssignmentPattern': return bindingNames(pat.left)
     case 'RestElement': return bindingNames(pat.argument)
     case 'ArrayPattern': return pat.elements.flatMap(bindingNames)
-    case 'ObjectPattern': return pat.properties.flatMap((p: any) => p.type === 'AssignmentPatternProperty' ? [p.key.value] : bindingNames(p.value ?? p.argument))
+    case 'ObjectPattern': return pat.properties.flatMap((p: any) => p.type === 'RestElement' ? bindingNames(p.argument) : bindingNames(p.value))
     default: return []
   }
 }
@@ -184,7 +188,7 @@ class ModuleTable<V> extends Map<string, V> {
 
 // `T['a']` / `T[200]` -> 'a' / '200'
 const indexedKey = (type: any): string | undefined =>
-  type?.indexType?.type === 'TsLiteralType' ? literalKey(type.indexType.literal) : undefined
+  type?.indexType?.type === 'TSLiteralType' ? literalKey(type.indexType.literal) : undefined
 
 // Whether replacing `prev` by `next` only adds to it.
 const grows = (next: any, prev: any): boolean =>
@@ -427,7 +431,7 @@ export class ExpressionResolver {
     const found = table.declarations(declared)
     // AST nodes of identical declarations differ only by their position, unions only by their order
     const variants = new Set(found.map(([, value]) => JSON.stringify(value, (k, v) =>
-      k === 'span' || k === 'ctxt' ? undefined : Array.isArray(v) && v.every(x => typeof x === 'string') ? [...v].sort() : v)))
+      k === 'start' || k === 'end' ? undefined : Array.isArray(v) && v.every(x => typeof x === 'string') ? [...v].sort() : v)))
     if (variants.size < 2) return
     const fileOf = (module: string) => relative(process.cwd(), this.moduleFiles.get(module) ?? module)
     const file = fileOf(this.currentModule)
@@ -486,10 +490,10 @@ export class ExpressionResolver {
    */
   public typeRefName (type: any): string | undefined {
     const typeName = type?.typeName
-    if (typeName?.type === 'Identifier') return typeName.value
-    if (typeName?.type !== 'TsQualifiedName') return undefined
-    const name = typeName.right?.value
-    const from = typeName.left?.type === 'Identifier' && this.currentModule ? this.fileNamespaces.get(this.currentModule)?.get(typeName.left.value) : undefined
+    if (typeName?.type === 'Identifier') return typeName.name
+    if (typeName?.type !== 'TSQualifiedName') return undefined
+    const name = typeName.right?.name
+    const from = typeName.left?.type === 'Identifier' && this.currentModule ? this.fileNamespaces.get(this.currentModule)?.get(typeName.left.name) : undefined
     const module = from && this.moduleOf(from)
     return module && name ? `${module}#${name}` : name
   }
@@ -569,16 +573,13 @@ export class ExpressionResolver {
         let callExpr: any = init
         while (callExpr?.type === 'AwaitExpression') callExpr = callExpr.argument
         while (
-          callExpr?.type === 'TsConstAssertion' ||
-          callExpr?.type === 'TsAsExpression' ||
-          callExpr?.type === 'TsSatisfiesExpression'
+          callExpr?.type === 'TSAsExpression' ||
+          callExpr?.type === 'TSSatisfiesExpression' ||
+          callExpr?.type === 'ParenthesizedExpression'
         ) callExpr = callExpr.expression
 
         if (callExpr?.type === 'CallExpression') {
-          const typeArgs =
-            callExpr.typeArguments?.params ??
-            callExpr.typeParameters?.params ??
-            []
+          const typeArgs = callExpr.typeArguments?.params ?? []
           if (typeArgs.length > 0) {
             const vals = this.resolvePossibleStringValuesFromType(typeArgs[0])
             if (vals.length > 0) {
@@ -587,7 +588,7 @@ export class ExpressionResolver {
                 if (!el) continue
                 const ident = el.type === 'Identifier' ? el : (el.type === 'AssignmentPattern' && el.left?.type === 'Identifier' ? el.left : null)
                 if (ident) {
-                  this.variableTable.set(ident.value, vals)
+                  this.variableTable.set(ident.name, vals)
                 }
                 break // only bind the first element (the state value, not the setter)
               }
@@ -600,7 +601,7 @@ export class ExpressionResolver {
       // ── ObjectPattern id: `const { unit } = rate` / `const { type } = getAnimal()`
       // Bind each destructured local to the source object's property values.
       if (node.id.type === 'ObjectPattern' && node.init) {
-        const map = node.init.type === 'Identifier' ? this.getObjectMap(node.init.value) : undefined
+        const map = node.init.type === 'Identifier' ? this.getObjectMap(node.init.name) : undefined
         // ponytail: the typed members or else the literal's, never a merged copy, so nestedMembers keeps its index on big OpenAPI types
         const members = this.objectMembersOf(node.init) ?? (map && Object.fromEntries(Object.entries(map).map(([k, v]) => [k, [v]])))
         // `const { bar } = props` -> `bar.status`, like `const bar = props.bar` (#330)
@@ -616,7 +617,7 @@ export class ExpressionResolver {
 
       // only handle simple identifier bindings like `const x = ...`
       if (node.id.type !== 'Identifier') return
-      const name = node.id.value
+      const name = node.id.name
       this.declare(name)
 
       // `const items: IProps[] = …` → remember the element's member map so
@@ -660,9 +661,11 @@ export class ExpressionResolver {
         const map: Record<string, string> = {}
         const keys: string[] = []
         for (const p of unwrappedInit.properties as any[]) {
-          if (!p || p.type !== 'KeyValueProperty') continue
+          if (!p || p.type !== 'Property' || p.computed) continue
           const keyNode = p.key
-          const keyName = keyNode?.type === 'Identifier' ? keyNode.value : keyNode?.type === 'StringLiteral' ? keyNode.value : undefined
+          const keyName = keyNode?.type === 'Identifier'
+            ? keyNode.name
+            : (keyNode?.type === 'Literal' && typeof keyNode.value === 'string') ? keyNode.value : undefined
           if (!keyName) continue
           keys.push(keyName)
           const valExpr = p.value
@@ -740,16 +743,15 @@ export class ExpressionResolver {
    */
   captureTypeAliasDeclaration (node: any): void {
     try {
-      const name: string | undefined = node?.id?.type === 'Identifier' ? node.id.value : undefined
+      const name: string | undefined = node?.id?.type === 'Identifier' ? node.id.name : undefined
       if (!name) return
       this.declare(name)
-      // SWC puts the actual type in `.typeAnnotation`
-      const tsType = node.typeAnnotation ?? node.typeAnn
+      const tsType = node.typeAnnotation
       if (!tsType) return
       if (this.recording) this.replays.push(this.inCurrentFile(() => this.captureTypeAliasDeclaration(node)))
-      const params = node.typeParams?.parameters
+      const params = node.typeParameters?.params
       // `type IProps = { size: ChangeType }` — object shape, not a string union.
-      if (tsType.type === 'TsTypeLiteral') {
+      if (tsType.type === 'TSTypeLiteral') {
         if (!this.replaying) this.setObjectTypeRaw(name, tsType.members, params)
         const members = this.withTypeParams(params, undefined, () => this.collectObjectTypeMembers(tsType.members))
         if (members) this.setShared(this.objectTypeTable, name, members)
@@ -772,17 +774,18 @@ export class ExpressionResolver {
   /**
    * Record renaming imports (`import { X as Y } from '...'`) so that `Y` can be
    * resolved back to the declaration of `X` once every file has been pre-scanned.
-   *
-   * SWC node shape: `ImportDeclaration.specifiers[] -> ImportSpecifier { local, imported }`,
-   * where `imported` is null for a non-renaming import (nothing to record then).
    */
   captureImportDeclaration (node: any): void {
     try {
       const module = this.currentModule
       const from = typeof node?.source?.value === 'string' ? this.importPath(node.source.value) : undefined
-      // `export * from './abc'`
+      // `export * from './abc'` or `export * as Types from './abc'`
       if (node?.type === 'ExportAllDeclaration') {
-        if (module && from) this.fileStarExports.set(module, [...this.fileStarExports.get(module) ?? [], from])
+        if (node.exported?.type === 'Identifier' && node.exported.name) {
+          this.sharedNamespaceNames.add(node.exported.name)
+        } else if (module && from) {
+          this.fileStarExports.set(module, [...this.fileStarExports.get(module) ?? [], from])
+        }
         return
       }
       // `import { ABC } from …` / `export { ABC } from …`: local or exported name -> where it is declared
@@ -790,20 +793,25 @@ export class ExpressionResolver {
       const imports = module && table ? (table.get(module) ?? new Map()) : undefined
       if (imports) table!.set(module!, imports)
       for (const spec of node?.specifiers ?? []) {
-        // `import * as Types from …` / `export * as Types from …`
-        if (spec?.type === 'ImportNamespaceSpecifier' && spec.local?.value) {
-          this.sharedNamespaceNames.add(spec.local.value)
+        // `import * as Types from …`
+        if (spec?.type === 'ImportNamespaceSpecifier' && spec.local?.name) {
+          this.sharedNamespaceNames.add(spec.local.name)
           if (from) {
             if (!this.fileNamespaces.has(this.currentModule!)) this.fileNamespaces.set(this.currentModule!, new Map())
-            this.fileNamespaces.get(this.currentModule!)!.set(spec.local.value, from)
+            this.fileNamespaces.get(this.currentModule!)!.set(spec.local.name, from)
           }
         }
-        if (spec?.type === 'ExportNamespaceSpecifier' && spec.name?.value) this.sharedNamespaceNames.add(spec.name.value)
         // `export { ABC as Letters } from './abc'`
-        if (spec?.type === 'ExportSpecifier' && spec.orig?.value) imports?.set(spec.exported?.value ?? spec.orig.value, { from, name: spec.orig.value })
+        if (spec?.type === 'ExportSpecifier') {
+          const origName = spec.local?.type === 'Identifier' ? spec.local.name : spec.local?.value
+          const exportedName = spec.exported?.type === 'Identifier' ? spec.exported.name : (spec.exported?.value ?? origName)
+          if (origName && exportedName) imports?.set(exportedName, { from, name: origName })
+        }
         if (spec?.type !== 'ImportSpecifier') continue
-        const local: string | undefined = spec.local?.value
-        const imported: string | undefined = spec.imported?.value ?? local
+        const local: string | undefined = spec.local?.name
+        const imported: string | undefined = spec.imported?.type === 'Identifier'
+          ? spec.imported.name
+          : (spec.imported?.value ?? local)
         if (local && imported && local !== imported) this.sharedImportAliases.set(local, imported)
         // `import { components as githubComponents } from './github-api'` → that module's `components`
         if (local && imported) imports?.set(local, { from, name: imported })
@@ -818,21 +826,21 @@ export class ExpressionResolver {
    * `import { Types as T }` from a barrel); any other expression is returned as is.
    */
   public unwrapNamespace (expr: any): any {
-    if (expr?.type !== 'MemberExpression' || expr.object?.type !== 'Identifier' || expr.property?.type !== 'Identifier') return expr
-    const ns = expr.object.value
+    if (expr?.type !== 'MemberExpression' || expr.computed || expr.object?.type !== 'Identifier' || expr.property?.type !== 'Identifier') return expr
+    const ns = expr.object.name
     if (!this.sharedNamespaceNames.has(this.sharedImportAliases.get(ns) ?? ns)) return expr
     // `GH.components` with `import * as GH from './github-api'` → that module's `components`
     const from = this.currentModule ? this.fileNamespaces.get(this.currentModule)?.get(ns) : undefined
     const module = from && this.moduleOf(from)
-    return { type: 'Identifier', value: module ? `${module}#${expr.property.value}` : expr.property.value, span: expr.span }
+    return { type: 'Identifier', name: module ? `${module}#${expr.property.name}` : expr.property.name, start: expr.start, end: expr.end }
   }
 
   // The variable a `typeof` names: `typeof LABELS`, or `typeof Types.LABELS` through a namespace import
   private typeQueryName (exprName: any): string | undefined {
-    if (exprName?.type === 'TsQualifiedName') {
-      return this.unwrapNamespace({ type: 'MemberExpression', object: exprName.left, property: exprName.right })?.value
+    if (exprName?.type === 'TSQualifiedName') {
+      return this.unwrapNamespace({ type: 'MemberExpression', object: exprName.left, property: exprName.right, computed: false })?.name
     }
-    return exprName?.value ?? exprName?.name
+    return exprName?.name
   }
 
   /**
@@ -872,11 +880,11 @@ export class ExpressionResolver {
    */
   captureInterfaceDeclaration (node: any): void {
     try {
-      const name: string | undefined = node?.id?.type === 'Identifier' ? node.id.value : undefined
+      const name: string | undefined = node?.id?.type === 'Identifier' ? node.id.name : undefined
       if (!name) return
       this.declare(name)
       if (this.recording) this.replays.push(this.inCurrentFile(() => this.captureInterfaceDeclaration(node)))
-      const params = node.typeParams?.parameters
+      const params = node.typeParameters?.params
       if (!this.replaying && Array.isArray(node?.body?.body)) this.setObjectTypeRaw(name, node.body.body, params)
       const members = this.withTypeParams(params, undefined, () => this.collectObjectTypeMembers(node?.body?.body))
       if (members) this.setShared(this.objectTypeTable, name, members)
@@ -904,7 +912,7 @@ export class ExpressionResolver {
     })
     const saved = this.typeParamBindings
     this.typeParamBindings = new Map(saved)
-    params.forEach((p, i) => { if (p.name?.value) this.typeParamBindings.set(p.name.value, values[i]) })
+    params.forEach((p, i) => { if (p.name?.name) this.typeParamBindings.set(p.name.name, values[i]) })
     try {
       return fn()
     } finally {
@@ -919,14 +927,14 @@ export class ExpressionResolver {
    */
   private objectMembersOf (expr: any): Record<string, string[]> | undefined {
     expr = this.unwrapNamespace(unwrapParens(expr))
-    if (expr?.type === 'OptionalChainingExpression') return this.objectMembersOf(expr.base)
-    if (expr?.type === 'Identifier') return this.temporaryObjectVariables.get(expr.value) ?? this.objectVariables.get(expr.value)
+    if (expr?.type === 'ChainExpression') return this.objectMembersOf(expr.expression)
+    if (expr?.type === 'Identifier') return this.temporaryObjectVariables.get(expr.name) ?? this.objectVariables.get(expr.name)
     const callee = this.unwrapNamespace(expr?.callee)
-    if (expr?.type === 'CallExpression' && callee?.type === 'Identifier') return this.sharedFunctionReturnMembers.get(callee.value)
+    if (expr?.type === 'CallExpression' && callee?.type === 'Identifier') return this.sharedFunctionReturnMembers.get(callee.name)
     // `deepObject.Foo.Bar` → the members nested under `Foo.Bar`
     if (expr?.type === 'MemberExpression') {
       const prop = expr.property
-      const name = prop?.type === 'Computed' ? literalKey(prop.expression) : prop?.type === 'Identifier' ? prop.value : undefined
+      const name = expr.computed ? literalKey(prop) : prop?.type === 'Identifier' ? prop.name : undefined
       return name === undefined ? undefined : nestedMembers(this.objectMembersOf(expr.object), name)
     }
     return undefined
@@ -941,7 +949,7 @@ export class ExpressionResolver {
     if (!Array.isArray(members) || this.memberDepth >= this.maxMemberDepth) return undefined
     const map: Record<string, string[]> = {}
     for (const m of members) {
-      if (!m || m.type !== 'TsPropertySignature') continue
+      if (!m || m.type !== 'TSPropertySignature') continue
       const memberName = literalKey(m.key)
       if (!memberName) continue
       const tsType = m.typeAnnotation?.typeAnnotation ?? m.typeAnnotation
@@ -978,20 +986,20 @@ export class ExpressionResolver {
   public resolveTypeMembers (tsType: any): Record<string, string[]> | undefined {
     try {
       if (!tsType) return undefined
-      if (tsType.type === 'TsParenthesizedType') return this.resolveTypeMembers(tsType.typeAnnotation)
+      if (tsType.type === 'TSParenthesizedType') return this.resolveTypeMembers(tsType.typeAnnotation)
       // `components['schemas']['Pet']` → Pet's members, else the members nested under `schemas.Pet`
-      if (tsType.type === 'TsIndexedAccessType') {
+      if (tsType.type === 'TSIndexedAccessType') {
         const target = this.indexedAccessTarget(tsType)
         if (target) return this.inModule(target.module, () => this.resolveTypeMembers(target.node))
         const key = indexedKey(tsType)
         return key === undefined ? undefined : nestedMembers(this.resolveTypeMembers(tsType.objectType), key)
       }
-      if (tsType.type === 'TsTypeLiteral') {
+      if (tsType.type === 'TSTypeLiteral') {
         return this.collectObjectTypeMembers(tsType.members)
       }
       // `Duck | Dog`, `Base<'DUCK'> & { fly: true }` → every member with the values
       // it has in any of the parts (`animal.type` → 'DUCK' | 'DOG')
-      if (tsType.type === 'TsUnionType' || tsType.type === 'TsIntersectionType') {
+      if (tsType.type === 'TSUnionType' || tsType.type === 'TSIntersectionType') {
         const merged: Record<string, string[]> = {}
         for (const part of tsType.types) {
           for (const [member, vals] of Object.entries(this.resolveTypeMembers(part) ?? {})) {
@@ -1000,10 +1008,10 @@ export class ExpressionResolver {
         }
         return Object.keys(merged).length > 0 ? merged : undefined
       }
-      const name = tsType.type === 'TsTypeReference' ? this.typeRefName(tsType) : undefined
+      const name = tsType.type === 'TSTypeReference' ? this.typeRefName(tsType) : undefined
       if (name) {
         // `Base<'DUCK'>` → instantiate the generic type's members with the argument
-        const args = tsType.typeParams?.params
+        const args = tsType.typeArguments?.params
         const params = this.objectTypeParams.get(name)
         if (args?.length && params) {
           const raw = this.objectTypeMembersRaw.get(name) ?? []
@@ -1032,16 +1040,16 @@ export class ExpressionResolver {
   public resolveArrayElementMembers (tsType: any): Record<string, string[]> | undefined {
     try {
       if (!tsType) return undefined
-      if (tsType.type === 'TsArrayType') {
-        return this.resolveTypeMembers(tsType.elemType)
+      if (tsType.type === 'TSArrayType') {
+        return this.resolveTypeMembers(tsType.elementType)
       }
-      if (tsType.type === 'TsTypeOperator' && tsType.op === 'readonly') {
+      if (tsType.type === 'TSTypeOperator' && tsType.operator === 'readonly') {
         return this.resolveArrayElementMembers(tsType.typeAnnotation)
       }
-      if (tsType.type === 'TsTypeReference' && tsType.typeName?.type === 'Identifier') {
-        const name = tsType.typeName.value
+      if (tsType.type === 'TSTypeReference' && tsType.typeName?.type === 'Identifier') {
+        const name = tsType.typeName.name
         if (name !== 'Array' && name !== 'ReadonlyArray') return undefined
-        const arg = tsType.typeParams?.params?.[0] ?? tsType.typeArguments?.params?.[0]
+        const arg = tsType.typeArguments?.params?.[0]
         return this.resolveTypeMembers(arg)
       }
     } catch {}
@@ -1059,12 +1067,12 @@ export class ExpressionResolver {
     if (key === undefined) return undefined
     let obj = type.objectType
     let module = this.currentModule
-    while (obj?.type === 'TsParenthesizedType') obj = obj.typeAnnotation
-    if (obj?.type === 'TsIndexedAccessType') ({ node: obj, module } = this.indexedAccessTarget(obj) ?? {})
+    while (obj?.type === 'TSParenthesizedType') obj = obj.typeAnnotation
+    if (obj?.type === 'TSIndexedAccessType') ({ node: obj, module } = this.indexedAccessTarget(obj) ?? {})
     // The node and the module whose declarations its names refer to
     return this.inModule(module, () => {
-      const name = obj?.type === 'TsTypeReference' && !obj.typeParams ? this.typeRefName(obj) : undefined
-      const members = obj?.type === 'TsTypeLiteral'
+      const name = obj?.type === 'TSTypeReference' && !obj.typeArguments ? this.typeRefName(obj) : undefined
+      const members = obj?.type === 'TSTypeLiteral'
         ? obj.members
         : name && !this.objectTypeParams.has(name) ? this.objectTypeMembersRaw.get(name) : undefined
       if (name) module = this.objectTypeMembersRaw.declaringModule(name) ?? module
@@ -1078,8 +1086,8 @@ export class ExpressionResolver {
   private arrayLiteralValues (arr: any): string[] | undefined {
     const vals: string[] = []
     for (const elem of arr.elements ?? []) {
-      if (!elem?.expression) continue
-      const resolved = this.resolvePossibleStringValuesFromExpression(elem.expression)
+      if (!elem || elem.type === 'SpreadElement') continue
+      const resolved = this.resolvePossibleStringValuesFromExpression(elem)
       if (resolved.length === 1) vals.push(resolved[0])
     }
     return vals.length > 0 ? vals : undefined
@@ -1089,11 +1097,14 @@ export class ExpressionResolver {
   private arrayLiteralMembers (arr: any): Record<string, string[]> | undefined {
     const members: Record<string, string[]> = {}
     for (const elem of arr.elements ?? []) {
-      const objExpr = unwrapExpr(elem?.expression)
+      if (!elem || elem.type === 'SpreadElement') continue
+      const objExpr = unwrapExpr(elem)
       if (objExpr?.type !== 'ObjectExpression') continue
       for (const p of (objExpr.properties ?? []) as any[]) {
-        if (p?.type !== 'KeyValueProperty') continue
-        const keyName = p.key?.type === 'Identifier' || p.key?.type === 'StringLiteral' ? p.key.value : undefined
+        if (p?.type !== 'Property' || p.computed) continue
+        const keyName = p.key?.type === 'Identifier'
+          ? p.key.name
+          : (p.key?.type === 'Literal' && typeof p.key.value === 'string') ? p.key.value : undefined
         if (!keyName) continue
         const resolved = this.resolvePossibleStringValuesFromExpression(p.value)
         if (resolved.length !== 1) continue
@@ -1110,7 +1121,7 @@ export class ExpressionResolver {
    */
   public arrayValuesOf (expr: any): string[] | undefined {
     expr = this.unwrapNamespace(unwrapExpr(expr))
-    if (expr?.type === 'Identifier') return this.getVariableValues(expr.value)
+    if (expr?.type === 'Identifier') return this.getVariableValues(expr.name)
     if (expr?.type === 'ArrayExpression') return this.arrayLiteralValues(expr)
     // `props.colors` where `colors: Color[]`
     if (expr?.type === 'MemberExpression') {
@@ -1127,7 +1138,7 @@ export class ExpressionResolver {
    */
   public arrayMembersOf (expr: any): Record<string, string[]> | undefined {
     expr = this.unwrapNamespace(unwrapExpr(expr))
-    if (expr?.type === 'Identifier') return this.arrayElementMembers.get(expr.value)
+    if (expr?.type === 'Identifier') return this.arrayElementMembers.get(expr.name)
     if (expr?.type === 'ArrayExpression') return this.arrayLiteralMembers(expr)
     // `props.items` where `items: Item[]`
     if (expr?.type === 'MemberExpression') return this.objectMembersOf(expr)
@@ -1192,12 +1203,10 @@ export class ExpressionResolver {
    */
   captureFunctionDeclaration (node: any): void {
     try {
-      const name: string | undefined = node?.identifier?.value ?? node?.id?.value
+      const name: string | undefined = node?.id?.name
       if (!name) return
       this.declare(name)
-      // SWC places the return type annotation in `.function.returnType` (FunctionDeclaration)
-      // or directly in `.returnType` (FunctionExpression / ArrowFunctionExpression).
-      this.captureFunctionReturn(name, node.function ?? node)
+      this.captureFunctionReturn(name, node)
     } catch {
       // noop
     }
@@ -1235,7 +1244,7 @@ export class ExpressionResolver {
       // return type, or the returned enum / object members and calls of other
       // functions, kept as small nodes so no function body stays in memory.
       // It runs outside the function, so none of them may go through a parameter.
-      refs = this.recording ? crossFileRefs(exprs).filter(e => !this.isParameter((e.object ?? e.callee).value)) : []
+      refs = this.recording ? crossFileRefs(exprs).filter(e => !this.isParameter((e.object ?? e.callee).name)) : []
     } finally {
       leaveParameters()
     }
@@ -1293,23 +1302,20 @@ export class ExpressionResolver {
     }
 
     // Arrow functions with an expression body (no block) — `() => expr` —
-    // have their return expression directly as `body`. swc >=1.16 types function
-    // bodies as 'FunctionBody'; older versions used 'BlockStatement'.
-    if (body.type !== 'BlockStatement' && body.type !== 'FunctionBody') return [body]
+    // have their return expression directly as `body`.
+    if (body.type !== 'BlockStatement') return [body]
 
     visit(body)
     return collected
   }
 
   /**
-   * Extract a raw TsType node from an identifier's type annotation.
-   * SWC may wrap it in a `TsTypeAnnotation` node — this unwraps it.
+   * Extract a raw TSType node from an identifier's type annotation.
    */
   private extractTypeAnnotation (idNode: any): any | undefined {
     const raw = idNode?.typeAnnotation
     if (!raw) return undefined
-    // TsTypeAnnotation wrapper -> .typeAnnotation holds the actual TsType
-    if (raw.type === 'TsTypeAnnotation') return raw.typeAnnotation
+    if (raw.type === 'TSTypeAnnotation') return raw.typeAnnotation
     return raw
   }
 
@@ -1358,7 +1364,7 @@ export class ExpressionResolver {
   public objectLiteralOf (expr: any): ObjectExpression | undefined {
     expr = unwrapExpr(expr)
     if (expr?.type === 'ObjectExpression') return expr
-    return expr?.type === 'Identifier' ? this.objectLiterals.get(expr.value) : undefined
+    return expr?.type === 'Identifier' ? this.objectLiterals.get(expr.name) : undefined
   }
 
   /**
@@ -1388,18 +1394,21 @@ export class ExpressionResolver {
    */
   captureEnumDeclaration (node: any): void {
     try {
-      if (!node || !node.id || !Array.isArray(node.members)) return
-      const name = node.id.type === 'Identifier' ? node.id.value : undefined
+      const members = node?.body?.members ?? node?.members
+      if (!node || !node.id || !Array.isArray(members)) return
+      const name = node.id.type === 'Identifier' ? node.id.name : undefined
       if (!name) return
       this.declare(name)
       const map: Record<string, string> = {}
-      for (const m of node.members) {
+      for (const m of members) {
         if (!m || !m.id) continue
         const keyNode = m.id
-        const memberName = keyNode.type === 'Identifier' ? keyNode.value : keyNode.type === 'StringLiteral' ? keyNode.value : undefined
+        const memberName = keyNode.type === 'Identifier'
+          ? keyNode.name
+          : (keyNode.type === 'Literal' && typeof keyNode.value === 'string') ? keyNode.value : undefined
         if (!memberName) continue
-        const init = (m as any).init ?? (m as any).initializer
-        if (init && init.type === 'StringLiteral') {
+        const init = m.initializer
+        if (init && init.type === 'Literal' && typeof init.value === 'string') {
           map[memberName] = init.value
         }
       }
@@ -1461,8 +1470,8 @@ export class ExpressionResolver {
     // `Types.COLORS` with `import * as Types` → `COLORS`
     expression = this.unwrapNamespace(unwrapParens(expression))
     // `pet.category?.kind` → `pet.category.kind`
-    if ((expression as any).type === 'OptionalChainingExpression') {
-      return this.resolvePossibleStringValuesFromExpression((expression as any).base, returnEmptyStrings)
+    if (expression.type === 'ChainExpression') {
+      return this.resolvePossibleStringValuesFromExpression(expression.expression, returnEmptyStrings)
     }
 
     // Support selector-style arrow functions used by the selector API:
@@ -1473,8 +1482,8 @@ export class ExpressionResolver {
       try {
         let body: any = expression.body
         // Handle block body with return statement
-        if (body.type === 'BlockStatement' || body.type === 'FunctionBody') {
-          const returnStmt = body.stmts.find((s: any) => s.type === 'ReturnStatement')
+        if (body.type === 'BlockStatement') {
+          const returnStmt = body.body.find((s: any) => s.type === 'ReturnStatement')
           if (returnStmt?.type === 'ReturnStatement' && returnStmt.argument) {
             body = returnStmt.argument
           } else {
@@ -1488,13 +1497,13 @@ export class ExpressionResolver {
 
         while (current && current.type === 'MemberExpression') {
           const prop = current.property
-          if (prop.type === 'Identifier') {
+          if (!current.computed && prop.type === 'Identifier') {
+            parts.unshift([prop.name])
+          } else if (current.computed && prop.type === 'Literal' && typeof prop.value === 'string') {
             parts.unshift([prop.value])
-          } else if (prop.type === 'Computed' && prop.expression && prop.expression.type === 'StringLiteral') {
-            parts.unshift([prop.expression.value])
-          } else if (prop.type === 'Computed' && prop.expression) {
+          } else if (current.computed && prop) {
             // Dynamic bracket: try to resolve the expression to possible string values
-            const resolved = this.resolvePossibleStringValuesFromExpression(prop.expression, returnEmptyStrings)
+            const resolved = this.resolvePossibleStringValuesFromExpression(prop, returnEmptyStrings)
             if (resolved.length > 0) {
               parts.unshift(resolved)
             } else {
@@ -1525,9 +1534,14 @@ export class ExpressionResolver {
       }
     }
 
-    if (expression.type === 'StringLiteral') {
-      // Filter out empty strings as they should be treated as "no context" like i18next does
-      return expression.value || returnEmptyStrings ? [expression.value] : []
+    if (expression.type === 'Literal') {
+      if (typeof expression.value === 'string') {
+        // Filter out empty strings as they should be treated as "no context" like i18next does
+        return expression.value || returnEmptyStrings ? [expression.value] : []
+      }
+      if (typeof expression.value === 'number' || typeof expression.value === 'boolean') {
+        return [`${expression.value}`] // Handle literals like 5 or true
+      }
     }
 
     if (expression.type === 'ConditionalExpression') { // This is a ternary operator
@@ -1536,7 +1550,7 @@ export class ExpressionResolver {
       return [...consequentValues, ...alternateValues]
     }
 
-    if (expression.type === 'Identifier' && expression.value === 'undefined') {
+    if (expression.type === 'Identifier' && expression.name === 'undefined') {
       return [] // Handle the `undefined` case
     }
 
@@ -1549,19 +1563,19 @@ export class ExpressionResolver {
       try {
         const obj = this.unwrapNamespace(expression.object)
         const prop = expression.property
-        const propName = prop.type === 'Identifier'
-          ? prop.value
-          : prop.type === 'Computed' && prop.expression?.type === 'StringLiteral'
-            ? prop.expression.value
+        const propName = !expression.computed && prop.type === 'Identifier'
+          ? prop.name
+          : expression.computed && prop.type === 'Literal' && typeof prop.value === 'string'
+            ? prop.value
             : undefined
         // Object type held by a parameter (`props.size`), a variable (`animal.type`)
         // or returned by a call (`getAnimal().type`)
         const objMembers = this.objectMembersOf(obj)
         if (propName && objMembers?.[propName]) return objMembers[propName]
-        // only handle simple identifier base + simple property (Identifier or computed StringLiteral)
+        // only handle simple identifier base + simple property (Identifier or computed string Literal)
         if (obj.type === 'Identifier') {
-          const baseVar = this.variableTable.get(obj.value)
-          const baseShared = this.sharedObjectMapTable.get(obj.value) ?? this.sharedEnumTable.get(obj.value)
+          const baseVar = this.variableTable.get(obj.name)
+          const baseShared = this.sharedObjectMapTable.get(obj.name) ?? this.sharedEnumTable.get(obj.name)
           const base = baseVar ?? baseShared
           if (base && typeof base !== 'string' && !Array.isArray(base)) {
             if (propName && base[propName] !== undefined) {
@@ -1571,8 +1585,8 @@ export class ExpressionResolver {
             // pattern 4:
             // `map[identifierVar]` where identifierVar resolves to a known set of keys.
             // Try to enumerate which map values are reachable.
-            if (prop.type === 'Computed' && prop.expression) {
-              const keyVals = this.resolvePossibleStringValuesFromExpression(prop.expression, returnEmptyStrings)
+            if (expression.computed && prop) {
+              const keyVals = this.resolvePossibleStringValuesFromExpression(prop as Expression, returnEmptyStrings)
               if (keyVals.length > 0) {
                 // Return only the map values for the known keys (subset access)
                 return keyVals.map(k => (base as Record<string, string>)[k]).filter((v): v is string => v !== undefined)
@@ -1582,10 +1596,10 @@ export class ExpressionResolver {
             }
           }
           // `COLORS[i]` → one of the array's elements
-          if (prop.type === 'Computed') {
-            const elements = this.sharedVariableTable.get(obj.value)
-            const index = prop.expression
-            if (elements) return index.type === 'NumericLiteral' && elements[index.value] !== undefined ? [elements[index.value]] : elements
+          if (expression.computed) {
+            const elements = this.sharedVariableTable.get(obj.name)
+            const index = prop
+            if (elements) return index.type === 'Literal' && typeof index.value === 'number' && elements[index.value] !== undefined ? [elements[index.value]] : elements
           }
         }
       } catch {}
@@ -1598,91 +1612,69 @@ export class ExpressionResolver {
     // the shared cross-file table populated during pre-scan.
     if (expression.type === 'CallExpression') {
       try {
-        const callee = this.unwrapNamespace((expression as any).callee)
+        const callee = this.unwrapNamespace(expression.callee)
         if (callee?.type === 'Identifier') {
-          const v = this.variableTable.get(callee.value)
+          const v = this.variableTable.get(callee.name)
           if (Array.isArray(v) && v.length > 0) return v
-          const sv = this.sharedFunctionReturnTable.get(callee.value)
+          const sv = this.sharedFunctionReturnTable.get(callee.name)
           if (sv && sv.length > 0) return sv
         }
       } catch {}
     }
 
-    // Binary concatenation support (e.g., a + '_' + b)
-    // SWC binary expr can be represented as `BinExpr` with left/right; be permissive:
-    if ((expression as any).left && (expression as any).right) {
+    // Binary concatenation support (e.g., a + '_' + b) and nullish coalescing (a ?? b)
+    if (expression.type === 'BinaryExpression' && expression.operator === '+') {
       try {
-        const exprAny = expression as any
-        const leftNode = exprAny.left
-        const rightNode = exprAny.right
-
-        // Detect explicit binary concatenation (plus) nodes and only then produce concatenated combos.
-        const isBinaryConcat =
-          // SWC older shape: BinExpr with op === '+'
-          (exprAny.type === 'BinExpr' && exprAny.op === '+') ||
-          // Standard AST: BinaryExpression with operator === '+'
-          (exprAny.type === 'BinaryExpression' && exprAny.operator === '+') ||
-          // Fallbacks
-          exprAny.operator === '+' || exprAny.op === '+'
-
-        if (isBinaryConcat) {
-          const leftVals = this.resolvePossibleStringValuesFromExpression(leftNode, returnEmptyStrings)
-          const rightVals = this.resolvePossibleStringValuesFromExpression(rightNode, returnEmptyStrings)
-          if (leftVals.length > 0 && rightVals.length > 0) {
-            const combos: string[] = []
-            for (const L of leftVals) {
-              for (const R of rightVals) {
-                combos.push(`${L}${R}`)
-              }
+        const leftVals = this.resolvePossibleStringValuesFromExpression(expression.left as Expression, returnEmptyStrings)
+        const rightVals = this.resolvePossibleStringValuesFromExpression(expression.right, returnEmptyStrings)
+        if (leftVals.length > 0 && rightVals.length > 0) {
+          const combos: string[] = []
+          for (const L of leftVals) {
+            for (const R of rightVals) {
+              combos.push(`${L}${R}`)
             }
-            return combos
           }
-        }
-
-        // Handle logical nullish coalescing (a ?? b): result is either left (when not null/undefined) OR right.
-        // Represent this conservatively as the union of possible left and right values.
-        const isNullishCoalesce =
-          // SWC may emit as BinaryExpression with operator '??'
-          (exprAny.type === 'BinaryExpression' && exprAny.operator === '??') ||
-          (exprAny.type === 'LogicalExpression' && exprAny.operator === '??') ||
-          exprAny.operator === '??' || exprAny.op === '??'
-
-        if (isNullishCoalesce) {
-          const leftVals = this.resolvePossibleStringValuesFromExpression(leftNode, returnEmptyStrings)
-          const rightVals = this.resolvePossibleStringValuesFromExpression(rightNode, returnEmptyStrings)
-          if (leftVals.length > 0 || rightVals.length > 0) {
-            return Array.from(new Set([...leftVals, ...rightVals]))
-          }
+          return combos
         }
       } catch {}
     }
 
-    if (expression.type === 'NumericLiteral' || expression.type === 'BooleanLiteral') {
-      return [`${expression.value}`] // Handle literals like 5 or true
+    if (expression.type === 'LogicalExpression' && expression.operator === '??') {
+      try {
+        const leftVals = this.resolvePossibleStringValuesFromExpression(expression.left, returnEmptyStrings)
+        const rightVals = this.resolvePossibleStringValuesFromExpression(expression.right, returnEmptyStrings)
+        if (leftVals.length > 0 || rightVals.length > 0) {
+          return Array.from(new Set([...leftVals, ...rightVals]))
+        }
+      } catch {}
     }
 
     // Support building translation keys for
-    // `variable satisfies 'coaching' | 'therapy'`
-    if (expression.type === 'TsSatisfiesExpression' || expression.type === 'TsAsExpression') {
+    // `variable satisfies 'coaching' | 'therapy'` and `expr as const`
+    if (expression.type === 'TSSatisfiesExpression' || expression.type === 'TSAsExpression') {
       const annotation = expression.typeAnnotation
+      // `expr as const` — delegate to the underlying expression (the type annotation is
+      // `TSTypeReference { typeName: Identifier('const') }`, which carries no union info).
+      if (
+        expression.type === 'TSAsExpression' &&
+        annotation.type === 'TSTypeReference' &&
+        annotation.typeName.type === 'Identifier' &&
+        annotation.typeName.name === 'const'
+      ) {
+        return this.resolvePossibleStringValuesFromExpression(expression.expression, returnEmptyStrings)
+      }
       return this.resolvePossibleStringValuesFromType(annotation, returnEmptyStrings)
-    }
-
-    // `expr as const` — delegate to the underlying expression (the type annotation is
-    // just `const`, which carries no union information, so we want the value side).
-    if (expression.type === 'TsConstAssertion') {
-      return this.resolvePossibleStringValuesFromExpression(expression.expression, returnEmptyStrings)
     }
 
     // Identifier resolution via captured per-file variable table only
     if (expression.type === 'Identifier') {
       // Check temporary (callback param) overrides first
-      const tmp = this.temporaryVariables.get(expression.value)
+      const tmp = this.temporaryVariables.get(expression.name)
       if (tmp) return tmp
-      const v = this.variableTable.get(expression.value)
+      const v = this.variableTable.get(expression.name)
       if (!v) {
         // Fall back to shared cross-file array table
-        const sv = this.sharedVariableTable.get(expression.value)
+        const sv = this.sharedVariableTable.get(expression.name)
         if (sv) return sv
         return []
       }
@@ -1695,44 +1687,44 @@ export class ExpressionResolver {
     return []
   }
 
-  private resolvePossibleStringValuesFromType (type: TsType, returnEmptyStrings = false): string[] {
-    // Unwrap TsParenthesizedType — SWC explicitly emits these for grouped types like
-    // `(typeof X)[number]` where `(typeof X)` becomes TsParenthesizedType { typeAnnotation: TsTypeQuery }
-    if ((type as any).type === 'TsParenthesizedType') {
-      return this.resolvePossibleStringValuesFromType((type as any).typeAnnotation, returnEmptyStrings)
+  private resolvePossibleStringValuesFromType (type: TSType, returnEmptyStrings = false): string[] {
+    // Unwrap TSParenthesizedType — grouped types like `(typeof X)[number]`
+    if (type.type === 'TSParenthesizedType') {
+      return this.resolvePossibleStringValuesFromType(type.typeAnnotation, returnEmptyStrings)
     }
 
-    if (type.type === 'TsUnionType') {
+    if (type.type === 'TSUnionType') {
       return type.types.flatMap((t) => this.resolvePossibleStringValuesFromType(t, returnEmptyStrings))
     }
 
-    if (type.type === 'TsLiteralType') {
-      if (type.literal.type === 'StringLiteral') {
-        // Filter out empty strings as they should be treated as "no context" like i18next does
-        return type.literal.value || returnEmptyStrings ? [type.literal.value] : []
-      }
+    if (type.type === 'TSTemplateLiteralType') {
+      return this.resolvePossibleStringValuesFromTemplateLiteralType(type)
+    }
 
-      if (type.literal.type === 'TemplateLiteral') {
-        return this.resolvePossibleStringValuesFromTemplateLiteralType(type.literal)
-      }
-
-      if (type.literal.type === 'NumericLiteral' || type.literal.type === 'BooleanLiteral') {
-        return [`${type.literal.value}`] // Handle literals like 5 or true
+    if (type.type === 'TSLiteralType') {
+      if (type.literal.type === 'Literal') {
+        if (typeof type.literal.value === 'string') {
+          // Filter out empty strings as they should be treated as "no context" like i18next does
+          return type.literal.value || returnEmptyStrings ? [type.literal.value] : []
+        }
+        if (typeof type.literal.value === 'number' || typeof type.literal.value === 'boolean') {
+          return [`${type.literal.value}`] // Handle literals like 5 or true
+        }
       }
     }
 
     // `Color[]` / `readonly Color[]` / `Array<Color>` hold the element's values, the
     // same way an as-const array constant does, so `colors.map(c => …)` and
     // `for (const c of colors)` bind the element.
-    if (type.type === 'TsArrayType') {
-      return this.resolvePossibleStringValuesFromType(type.elemType, returnEmptyStrings)
+    if (type.type === 'TSArrayType') {
+      return this.resolvePossibleStringValuesFromType(type.elementType, returnEmptyStrings)
     }
-    if ((type as any).type === 'TsTypeOperator' && (type as any).op === 'readonly') {
-      return this.resolvePossibleStringValuesFromType((type as any).typeAnnotation, returnEmptyStrings)
+    if (type.type === 'TSTypeOperator' && type.operator === 'readonly' && type.typeAnnotation) {
+      return this.resolvePossibleStringValuesFromType(type.typeAnnotation, returnEmptyStrings)
     }
-    if (type.type === 'TsTypeReference' && (type as any).typeName?.type === 'Identifier' &&
-      ['Array', 'ReadonlyArray'].includes((type as any).typeName.value)) {
-      const arg = (type as any).typeParams?.params?.[0]
+    if (type.type === 'TSTypeReference' && type.typeName?.type === 'Identifier' &&
+      ['Array', 'ReadonlyArray'].includes(type.typeName.name)) {
+      const arg = type.typeArguments?.params?.[0]
       return arg ? this.resolvePossibleStringValuesFromType(arg, returnEmptyStrings) : []
     }
 
@@ -1740,7 +1732,7 @@ export class ExpressionResolver {
     // Resolve a named type alias reference: `declare const x: ChangeType`
     // where `type ChangeType = 'all' | 'next' | 'this'` was captured earlier.
     // Also handles `declare const d: SomeEnum` where SomeEnum is a TS enum with string values.
-    if (type.type === 'TsTypeReference') {
+    if (type.type === 'TSTypeReference') {
       const typeName = this.typeRefName(type)
       if (typeName) {
         // Inside a generic type: the parameter's argument, default or constraint
@@ -1763,30 +1755,21 @@ export class ExpressionResolver {
     }
 
     // `(typeof ACCESS_OPTIONS)[number]` — resolve through the shared array variable table.
-    // SWC emits: TsIndexedAccessType {
-    //   objectType: TsParenthesizedType { typeAnnotation: TsTypeQuery { exprName: Identifier } }
-    //   indexType: TsKeywordType
-    // }
-    // The parens around `typeof X` produce a TsParenthesizedType wrapper that we must unwrap.
-    if (type.type === 'TsIndexedAccessType') {
+    if (type.type === 'TSIndexedAccessType') {
       try {
-        let objType = (type as any).objectType
-        // Unwrap TsParenthesizedType wrapper (SWC preserves explicit parens in type positions)
-        while (objType?.type === 'TsParenthesizedType') {
+        let objType: any = type.objectType
+        while (objType?.type === 'TSParenthesizedType') {
           objType = objType.typeAnnotation
         }
-        if (objType?.type === 'TsTypeQuery' || objType?.type === 'TSTypeQuery') {
-          // SWC: TsTypeQuery.exprName is TsEntityName (Identifier | TsQualifiedName)
-          const exprName = objType.exprName ?? objType.expr ?? objType.entityName
-          // access .value (Identifier) or fall back to .name for alternate SWC builds
-          const varName: string | undefined = this.typeQueryName(exprName)
+        if (objType?.type === 'TSTypeQuery') {
+          const varName: string | undefined = this.typeQueryName(objType.exprName)
           if (varName) {
             const vals = this.getVariableValues(varName)
             if (vals && vals.length > 0) return vals
             // `(typeof COLOR)[keyof typeof COLOR]` → the as-const object's (or enum's) values
             const map = this.getObjectMap(varName)
             if (map) {
-              const keys = this.resolvePossibleStringValuesFromType((type as any).indexType)
+              const keys = this.resolvePossibleStringValuesFromType(type.indexType)
               const picked = keys.map(k => map[k]).filter((v): v is string => v !== undefined)
               return picked.length > 0 ? picked : Object.values(map)
             }
@@ -1796,32 +1779,21 @@ export class ExpressionResolver {
         const target = this.indexedAccessTarget(type)
         if (target) return this.inModule(target.module, () => this.resolvePossibleStringValuesFromType(target.node, returnEmptyStrings))
         const key = indexedKey(type)
-        const vals = key === undefined ? undefined : this.resolveTypeMembers((type as any).objectType)?.[key]
+        const vals = key === undefined ? undefined : this.resolveTypeMembers(type.objectType)?.[key]
         if (vals) return vals
       } catch {}
     }
 
     // `keyof typeof MAP` — resolve to the keys of a known as-const object map.
-    // SWC emits: TsTypeOperator {
-    //   operator: 'keyof',
-    //   typeAnnotation: TsTypeQuery { exprName: Identifier }
-    // }
-    // This is the type of a variable that iterates over map keys:
-    //   declare const k: keyof typeof LABELS; t(LABELS[k])
-    //   Object.keys(MAP).forEach(k => t(MAP[k]))
-    if ((type as any).type === 'TsTypeOperator') {
+    if (type.type === 'TSTypeOperator' && type.operator === 'keyof') {
       try {
-        const op = (type as any).op
-        if (op === 'keyof') {
-          let inner = (type as any).typeAnnotation
-          while (inner?.type === 'TsParenthesizedType') inner = inner.typeAnnotation
-          if (inner?.type === 'TsTypeQuery' || inner?.type === 'TSTypeQuery') {
-            const exprName = inner.exprName ?? inner.expr ?? inner.entityName
-            const varName: string | undefined = this.typeQueryName(exprName)
-            if (varName) {
-              const keys = this.getObjectKeys(varName)
-              if (keys) return keys
-            }
+        let inner: any = type.typeAnnotation
+        while (inner?.type === 'TSParenthesizedType') inner = inner.typeAnnotation
+        if (inner?.type === 'TSTypeQuery') {
+          const varName: string | undefined = this.typeQueryName(inner.exprName)
+          if (varName) {
+            const keys = this.getObjectKeys(varName)
+            if (keys) return keys
           }
         }
       } catch {}
@@ -1835,14 +1807,14 @@ export class ExpressionResolver {
    * Resolves a template literal string to one or more possible strings that can be
    * determined statically from the AST.
    *
-   * @param templateString - The SWC AST template literal string to resolve
+   * @param templateString - The AST template literal string to resolve
    * @returns An array of possible string values that the template may produce.
    */
   private resolvePossibleStringValuesFromTemplateString (templateString: TemplateLiteral): string[] {
     // If there are no expressions, we can just return the cooked value
     if (templateString.quasis.length === 1 && templateString.expressions.length === 0) {
       // Ex. `translation.key.no.substitution`
-      return [templateString.quasis[0].cooked || '']
+      return [templateString.quasis[0].value.cooked || '']
     }
 
     // Ex. `translation.key.with.expression.${x ? 'title' : 'description'}`
@@ -1851,13 +1823,13 @@ export class ExpressionResolver {
     const stringValues = templateString.expressions.reduce(
       (heads, expression, i) => {
         return heads.flatMap((head) => {
-          const tail = tails[i]?.cooked ?? ''
+          const tail = tails[i]?.value.cooked ?? ''
           return this.resolvePossibleStringValuesFromExpression(expression, true).map(
             (expressionValue) => `${head}${expressionValue}${tail}`
           )
         })
       },
-      [firstQuasis.cooked ?? '']
+      [firstQuasis.value.cooked ?? '']
     )
 
     return stringValues
@@ -1867,14 +1839,14 @@ export class ExpressionResolver {
    * Resolves a template literal type to one or more possible strings that can be
    * determined statically from the AST.
    *
-   * @param templateLiteralType - The SWC AST template literal type to resolve
+   * @param templateLiteralType - The AST template literal type to resolve
    * @returns An array of possible string values that the template may produce.
    */
-  private resolvePossibleStringValuesFromTemplateLiteralType (templateLiteralType: TsTemplateLiteralType): string[] {
+  private resolvePossibleStringValuesFromTemplateLiteralType (templateLiteralType: TSTemplateLiteralType): string[] {
     // If there are no types, we can just return the cooked value
     if (templateLiteralType.quasis.length === 1 && templateLiteralType.types.length === 0) {
       // Ex. `translation.key.no.substitution`
-      return [templateLiteralType.quasis[0].cooked || '']
+      return [templateLiteralType.quasis[0].value.cooked || '']
     }
 
     // Ex. `translation.key.with.expression.${'title' | 'description'}`
@@ -1883,13 +1855,13 @@ export class ExpressionResolver {
     const stringValues = templateLiteralType.types.reduce(
       (heads, type, i) => {
         return heads.flatMap((head) => {
-          const tail = tails[i]?.cooked ?? ''
+          const tail = tails[i]?.value.cooked ?? ''
           return this.resolvePossibleStringValuesFromType(type, true).map(
             (expressionValue) => `${head}${expressionValue}${tail}`
           )
         })
       },
-      [firstQuasis.cooked ?? '']
+      [firstQuasis.value.cooked ?? '']
     )
 
     return stringValues

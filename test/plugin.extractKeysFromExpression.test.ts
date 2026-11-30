@@ -1,6 +1,6 @@
 import { vol } from 'memfs'
 import { vi, describe, it, expect, beforeEach } from 'vitest'
-import type { Expression } from '@swc/core'
+import type { Expression } from '@swc-next/core'
 import { findKeys } from '../src/index'
 import type { I18nextToolkitConfig, Plugin, Logger } from '../src/types'
 
@@ -41,8 +41,8 @@ describe('plugin system: extractKeysFromExpression', () => {
         // Handle template literals with simple variable substitutions
         if (expression.type === 'TemplateLiteral') {
           // For this example, we'll extract a pattern if we can determine the values
-          const joins = expression.quasis.map(quasi => quasi.cooked)
-          const parts = expression.expressions.map(expression => expression.type === 'Identifier' ? expression.value : 'unknown')
+          const joins = expression.quasis.map(quasi => quasi.value.cooked)
+          const parts = expression.expressions.map(expression => expression.type === 'Identifier' ? expression.name : 'unknown')
 
           if (parts.length > 0) {
             keys.push(joins.reduce<string>((acc, join, i) => (acc) + (join || '') + (parts[i] || ''), ''))
@@ -83,7 +83,7 @@ describe('plugin system: extractKeysFromExpression', () => {
     const bigIntPlugin = (): Plugin => ({
       name: 'big-int-plugin',
       extractKeysFromExpression: (expression: Expression) => {
-        if (expression.type === 'BigIntLiteral') {
+        if (expression.type === 'Literal' && 'bigint' in expression) {
           return [expression.raw || '']
         }
 
@@ -174,7 +174,7 @@ describe('plugin system: extractKeysFromExpression', () => {
 
         if (expression.type === 'ConditionalExpression') {
           const keys: string[] = []
-          if (expression.consequent.type === 'StringLiteral') {
+          if (expression.consequent.type === 'Literal' && typeof expression.consequent.value === 'string') {
             keys.push(expression.consequent.value)
           }
           return keys

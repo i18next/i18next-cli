@@ -2,7 +2,7 @@ import { vol } from 'memfs'
 import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { extract } from '../src/index'
 import type { I18nextToolkitConfig, Plugin, PluginContext } from '../src/index'
-import type { CallExpression, VariableDeclarator } from '@swc/core'
+import type { CallExpression, VariableDeclarator } from '@swc-next/core'
 import { pathEndsWith } from './utils/path'
 
 // --- MOCKS ---
@@ -36,13 +36,13 @@ const svelteDerivedPlugin = (): Plugin => ({
     if (
       outerCall.callee.type === 'MemberExpression' &&
       outerCall.callee.object.type === 'Identifier' &&
-      outerCall.callee.object.value === '$derived' &&
+      outerCall.callee.object.name === '$derived' &&
       outerCall.callee.property.type === 'Identifier' &&
-      outerCall.callee.property.value === 'by'
+      outerCall.callee.property.name === 'by'
     ) {
-      const firstArg = outerCall.arguments?.[0]?.expression
+      const firstArg = outerCall.arguments?.[0]
       if (firstArg?.type === 'CallExpression') {
-        innerCall = firstArg as CallExpression
+        innerCall = firstArg
       }
     }
 
@@ -50,18 +50,18 @@ const svelteDerivedPlugin = (): Plugin => ({
     if (
       !innerCall &&
       outerCall.callee.type === 'Identifier' &&
-      outerCall.callee.value === '$derived'
+      outerCall.callee.name === '$derived'
     ) {
-      const firstArg = outerCall.arguments?.[0]?.expression
+      const firstArg = outerCall.arguments?.[0]
       if (firstArg?.type === 'CallExpression') {
-        innerCall = firstArg as CallExpression
+        innerCall = firstArg
       }
     }
 
     if (!innerCall) return
     if (innerCall.callee.type !== 'Identifier') return
 
-    const hookName = innerCall.callee.value
+    const hookName = innerCall.callee.name
 
     // Check if the inner call matches a registered useTranslationNames entry
     const useTranslationNames = context.config.extract.useTranslationNames || ['useTranslation']
@@ -85,26 +85,27 @@ const svelteDerivedPlugin = (): Plugin => ({
     if (!matched) return
 
     // Extract namespace and keyPrefix from the inner call's arguments
-    const nsNode = nsArgIndex !== -1 ? innerCall.arguments?.[nsArgIndex]?.expression : undefined
-    const kpNode = kpArgIndex !== -1 ? innerCall.arguments?.[kpArgIndex]?.expression : undefined
+    const nsNode = nsArgIndex !== -1 ? innerCall.arguments?.[nsArgIndex] : undefined
+    const kpNode = kpArgIndex !== -1 ? innerCall.arguments?.[kpArgIndex] : undefined
 
-    const defaultNs = nsNode?.type === 'StringLiteral' ? nsNode.value : undefined
-    const keyPrefix = kpNode?.type === 'StringLiteral' ? kpNode.value : undefined
+    const defaultNs = nsNode?.type === 'Literal' && typeof nsNode.value === 'string' ? nsNode.value : undefined
+    const keyPrefix = kpNode?.type === 'Literal' && typeof kpNode.value === 'string' ? kpNode.value : undefined
 
     if (!defaultNs && !keyPrefix) return
 
     // Register destructured variables in scope
     if (declarator.id.type === 'ObjectPattern') {
       for (const prop of declarator.id.properties) {
-        if (prop.type === 'AssignmentPatternProperty' && prop.key.type === 'Identifier') {
-          context.setVarInScope(prop.key.value, { defaultNs, keyPrefix })
-        }
-        if (prop.type === 'KeyValuePatternProperty' && prop.value.type === 'Identifier') {
-          context.setVarInScope(prop.value.value, { defaultNs, keyPrefix })
+        if (prop.type === 'Property') {
+          if (prop.shorthand && prop.key.type === 'Identifier') {
+            context.setVarInScope(prop.key.name, { defaultNs, keyPrefix })
+          } else if (prop.value.type === 'Identifier') {
+            context.setVarInScope(prop.value.name, { defaultNs, keyPrefix })
+          }
         }
       }
     } else if (declarator.id.type === 'Identifier') {
-      context.setVarInScope(declarator.id.value, { defaultNs, keyPrefix })
+      context.setVarInScope(declarator.id.name, { defaultNs, keyPrefix })
     }
   },
 })

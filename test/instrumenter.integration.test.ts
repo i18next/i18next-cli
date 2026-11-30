@@ -647,10 +647,10 @@ export function Notices () {
     expect(src).toContain('enjoy your day')
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ─────────────────────────────────────────────────────────────────────
@@ -714,10 +714,10 @@ export function EmojiPage () {
     expect(src).toContain("'💪'")
 
     // Verify the file can be parsed by SWC (valid syntax)
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   it('handles files with mixed multi-byte chars and JSX attributes', async () => {
@@ -760,10 +760,10 @@ export function MixedChars () {
     expect(src).not.toContain("t('m11l1111")
 
     // The file must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -813,10 +813,10 @@ export function MixedChars () {
     expect(src).toContain("t('welcomeBack', 'Welcome back')")
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   it('a bare i18next-instrument-ignore directive suppresses a whole multi-line JSX element', async () => {
@@ -857,10 +857,10 @@ export function MixedChars () {
     // The sibling element outside the ignored block is still wrapped
     expect(src).toContain("t('wrapMe', 'Wrap me')")
 
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -901,10 +901,10 @@ export function MixedChars () {
     expect(src).toContain('name: user.name')
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -951,10 +951,10 @@ export function MixedChars () {
     expect(tTranslationCalls.length).toBe(2)
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1014,10 +1014,10 @@ export function MixedChars () {
     expect(translations[`${baseKey}_other`]).toBe('You have {{count}} tasks left to complete.')
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   it('detects 2-way plural pattern (one/other)', async () => {
@@ -1069,10 +1069,10 @@ export function MixedChars () {
     expect(translations[`${baseKey}_zero`]).toBeUndefined()
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1141,13 +1141,13 @@ export function MixedChars () {
     expect(filterSrc).toContain("t('completed'")
 
     // Both files must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(settingsSrc, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
-    await expect(
-      parse(filterSrc, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(settingsSrc, { lang: 'tsx' })
+    ).not.toThrow()
+    expect(() =>
+      parseSync(filterSrc, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ───────────────────────────────────────────────────────────────────────────
@@ -1656,10 +1656,10 @@ console.log('Hello')
     expect(translations[`${baseKey}_other`]).toBe('{{count}} tasks remaining')
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   it('merges JSX siblings with plural ternary and extra expressions', async () => {
@@ -1696,10 +1696,10 @@ console.log('Hello')
     expect(src).not.toContain("count === 1 ? 'item' : 'items'")
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   it('merges JSX siblings with 3-way plural ternary (zero/one/other)', async () => {
@@ -1731,10 +1731,10 @@ console.log('Hello')
     expect(src).not.toContain('n === 0 ?')
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   // ─────────────────────────────────────────────────────────────────────
@@ -1834,10 +1834,10 @@ console.log('Hello')
     expect(transValue).toContain('accept our terms')
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   it('wraps mixed JSX with expressions and elements using <Trans> with {{ }} syntax', async () => {
@@ -1881,10 +1881,10 @@ console.log('Hello')
     expect(transValue).toBeDefined()
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 
   it('does not double-instrument <Trans> wrapped content on second run', async () => {
@@ -1955,9 +1955,9 @@ console.log('Hello')
     expect(src).toMatch(/import\s*\{[^}]*useTranslation[^}]*Trans[^}]*\}|import\s*\{[^}]*Trans[^}]*useTranslation[^}]*\}/)
 
     // File must remain syntactically valid
-    const { parse } = await import('@swc/core')
-    await expect(
-      parse(src, { syntax: 'typescript', tsx: true })
-    ).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() =>
+      parseSync(src, { lang: 'tsx' })
+    ).not.toThrow()
   })
 })

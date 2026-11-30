@@ -2,7 +2,7 @@ import { vol } from 'memfs'
 import { vi, describe, it, expect, beforeEach } from 'vitest'
 import { findKeys } from '../src/index'
 import type { I18nextToolkitConfig, Plugin, PluginContext } from '../src/index'
-import type { CallExpression } from '@swc/core'
+import type { CallExpression } from '@swc-next/core'
 
 export const logI18nPlugin = (): Plugin => ({
   name: 'log-i18n-plugin',
@@ -14,13 +14,13 @@ export const logI18nPlugin = (): Plugin => ({
     if (
       callee.type === 'MemberExpression' &&
       callee.object.type === 'Identifier' &&
-      callee.object.value === 'log' &&
+      callee.object.name === 'log' &&
       callee.property.type === 'Identifier' &&
-      callee.property.value === 'i18n'
+      callee.property.name === 'i18n'
     ) {
       // Ensure the first argument is a string literal
-      const firstArg = (node as any).arguments?.[0]?.expression
-      if (firstArg?.type === 'StringLiteral') {
+      const firstArg = (node as CallExpression).arguments?.[0]
+      if (firstArg?.type === 'Literal' && typeof firstArg.value === 'string') {
         context.addKey({
           key: firstArg.value,
           defaultValue: firstArg.value, // use the key as default

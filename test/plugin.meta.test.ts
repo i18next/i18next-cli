@@ -474,11 +474,11 @@ function Component() {
 
     function collectSpans (obj: any, objPath: string, file: string) {
       if (!obj || typeof obj !== 'object') return
-      if (obj.span && typeof obj.span.start === 'number') {
-        captured.push({ file, path: objPath, type: obj.type, start: obj.span.start, end: obj.span.end })
+      if (typeof obj.start === 'number' && typeof obj.end === 'number') {
+        captured.push({ file, path: objPath, type: obj.type, start: obj.start, end: obj.end })
       }
       for (const key of Object.keys(obj)) {
-        if (key === 'span') continue
+        if (key === 'start' || key === 'end') continue
         const child = obj[key]
         if (Array.isArray(child)) {
           child.forEach((item: any, i: number) => {
@@ -541,13 +541,13 @@ export default function LandingPage({ name }: { name: string }) {
     //    appCode.substring(start, end). This is the strongest possible
     //    assertion: the span actually slices to the right source snippet.
 
-    // StringLiteral 'react-i18next' — import specifier (includes quotes)
-    const importStr = appSpans.find(c => c.type === 'StringLiteral' && c.path === 'node')
+    // Literal 'react-i18next' — import specifier (includes quotes)
+    const importStr = appSpans.find(c => c.type === 'Literal' && c.path === 'node' && appCode.substring(c.start, c.end) === "'react-i18next'")
     expect(importStr).toBeDefined()
     expect(appCode.substring(importStr!.start, importStr!.end)).toBe("'react-i18next'")
 
-    // NumericLiteral 5
-    const numLit = appSpans.find(c => c.type === 'NumericLiteral')
+    // Literal 5
+    const numLit = appSpans.find(c => c.type === 'Literal' && appCode.substring(c.start, c.end) === '5')
     expect(numLit).toBeDefined()
     expect(appCode.substring(numLit!.start, numLit!.end)).toBe('5')
 
@@ -556,14 +556,14 @@ export default function LandingPage({ name }: { name: string }) {
     expect(jsxText).toBeDefined()
     expect(appCode.substring(jsxText!.start, jsxText!.end)).toBe('hi')
 
-    // Identifier 'Trans' inside JSXOpeningElement (a nested span: node.name)
-    const jsxOpening = appSpans.find(c => c.type === 'Identifier' && c.path === 'node.name')
+    // JSXIdentifier 'Trans' inside JSXOpeningElement (a nested span: node.name)
+    const jsxOpening = appSpans.find(c => c.type === 'JSXIdentifier' && c.path === 'node.name')
     expect(jsxOpening).toBeDefined()
     expect(appCode.substring(jsxOpening!.start, jsxOpening!.end)).toBe('Trans')
 
-    // Identifier 'Trans' inside JSXClosingElement (also a nested span)
+    // JSXIdentifier 'Trans' inside JSXClosingElement (also a nested span)
     const jsxClosing = appSpans.find(
-      c => c.type === 'Identifier' && c.path === 'node.name' && c.start !== jsxOpening!.start
+      c => c.type === 'JSXIdentifier' && c.path === 'node.name' && c.start !== jsxOpening!.start
     )
     expect(jsxClosing).toBeDefined()
     expect(appCode.substring(jsxClosing!.start, jsxClosing!.end)).toBe('Trans')

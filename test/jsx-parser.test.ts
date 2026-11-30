@@ -7,7 +7,7 @@ function makeText (value: string) {
 }
 
 function makeExprString (value: string) {
-  return { type: 'JSXExpressionContainer', expression: { type: 'StringLiteral', value } }
+  return { type: 'JSXExpressionContainer', expression: { type: 'Literal', value } }
 }
 
 function makeExprObject (key: string, inner: any) {
@@ -17,8 +17,10 @@ function makeExprObject (key: string, inner: any) {
       type: 'ObjectExpression',
       properties: [
         {
-          type: 'KeyValueProperty',
-          key: { type: 'Identifier', value: key },
+          type: 'Property',
+          computed: false,
+          shorthand: false,
+          key: { type: 'Identifier', name: key },
           value: inner
         }
       ]
@@ -29,17 +31,17 @@ function makeExprObject (key: string, inner: any) {
 function makeElement (tag: string, children: any[] = []) {
   return {
     type: 'JSXElement',
-    opening: {
+    openingElement: {
       type: 'JSXOpeningElement',
-      name: { type: 'Identifier', value: tag },
+      name: { type: 'JSXIdentifier', name: tag },
       attributes: [],
       selfClosing: false,
       typeArguments: null
     },
     children,
-    closing: {
+    closingElement: {
       type: 'JSXClosingElement',
-      name: { type: 'Identifier', value: tag }
+      name: { type: 'JSXIdentifier', name: tag }
     }
   }
 }
@@ -56,7 +58,7 @@ describe('jsx-parser: prevOriginal whitespace merging', () => {
     // Structure:
     // [ formatting boundary text, JSXExpressionContainer(' '), JSXText with actual content, JSXElement<span>..., last text ]
     const node: any = {
-      opening: { attributes: [] },
+      openingElement: { attributes: [] },
       children: [
         makeText('\n        '), // boundary formatting-only (should be ignored at start)
         makeExprString(' '), // expression containing space -> may merge
@@ -65,7 +67,7 @@ describe('jsx-parser: prevOriginal whitespace merging', () => {
         makeText('\n        '),
         makeElement('span', [
           makeText('\n          '),
-          makeExprObject('username', { type: 'MemberExpression', property: { type: 'Identifier', value: 'userName' }, object: { type: 'Identifier', value: 'item' } }),
+          makeExprObject('username', { type: 'MemberExpression', property: { type: 'Identifier', name: 'userName' }, object: { type: 'Identifier', name: 'item' } }),
           makeText('\n        ')
         ]),
         makeExprString(' '),
@@ -94,7 +96,7 @@ describe('jsx-parser: prevOriginal whitespace merging', () => {
     //   JSXText: "\n        Second line\n      "
     // ]
     const node: any = {
-      opening: { attributes: [] },
+      openingElement: { attributes: [] },
       children: [
         makeText('\n        First line with empty JSXTextNode'),
         makeExprString(' '),
@@ -114,12 +116,12 @@ describe('jsx-parser: prevOriginal whitespace merging', () => {
 
   it('should match extractor case: object-expression spans with explicit {" "} and preserve expected indexes', () => {
     const node: any = {
-      opening: { attributes: [] },
+      openingElement: { attributes: [] },
       children: [
         makeText('\n        '),
         makeElement('span', [
           makeText('\n          '),
-          makeExprObject('username', { type: 'MemberExpression', property: { type: 'Identifier', value: 'userName' }, object: { type: 'Identifier', value: 'item' } }),
+          makeExprObject('username', { type: 'MemberExpression', property: { type: 'Identifier', name: 'userName' }, object: { type: 'Identifier', name: 'item' } }),
           makeText('\n        ')
         ]),
         makeExprString(' '),
@@ -128,7 +130,7 @@ describe('jsx-parser: prevOriginal whitespace merging', () => {
         makeText('\n        '),
         makeElement('span', [
           makeText('\n          '),
-          makeExprObject('count', { type: 'NumericLiteral', value: 1 }),
+          makeExprObject('count', { type: 'Literal', value: 1 }),
           makeText('\n        ')
         ]),
         makeExprString(' '),

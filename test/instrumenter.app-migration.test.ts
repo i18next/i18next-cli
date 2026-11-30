@@ -729,8 +729,8 @@ export function Page ({ code }) {
     expect(warnings.find(w => w.includes('module-scope string'))).toContain('Skipped 3 module-scope string(s)')
     expect(code).toContain("import { Trans } from 'react-i18next'")
     expect(code).toContain("import i18next from 'i18next'")
-    const { parse } = await import('@swc/core')
-    await expect(parse(code, { syntax: 'ecmascript', jsx: true })).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() => parseSync(code, { lang: 'jsx' })).not.toThrow()
   })
 
   it('leaves the texts that only build data: a mailto body, a file\'s content', async () => {
@@ -828,8 +828,8 @@ export const MODES = { label: 'Active now' } satisfies { label: 'Active now' | '
     expect(code).toContain("{ label: 'Active now' as const }")
     expect(code).toContain("export const MODES = { label: 'Active now' } satisfies")
     expect(code).toContain('export function App () {\n  const { t } = useTranslation()\n')
-    const { parse } = await import('@swc/core')
-    await expect(parse(code, { syntax: 'typescript', tsx: true })).resolves.toBeDefined()
+    const { parseSync } = await import('@swc-next/core')
+    expect(() => parseSync(code, { lang: 'tsx' })).not.toThrow()
   })
 
   it('writes the keys of a split text and of the words in a placeholder\'s value', async () => {

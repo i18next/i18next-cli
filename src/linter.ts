@@ -1,13 +1,13 @@
 import { glob } from 'glob'
 import { readFile } from 'node:fs/promises'
-import { parse } from '@swc/core'
+import { walk as walkAst } from '@swc-next/core'
 import { extname, relative } from 'node:path'
 import { EventEmitter } from 'node:events'
 import { styleText } from 'node:util'
 import { ConsoleLogger } from './utils/logger.js'
 import { createSpinnerLike } from './utils/wrap-ora.js'
 import { translatableAttributes, ignoredAttributeLowerSet, ignoredTags as sharedIgnoredTags, acceptedTags as sharedAcceptedTags, importAliases, jsxElementName, resolveElementAttributes } from './utils/jsx-attributes.js'
-import { normalizeSpansToCharIndices, collectIgnoredLineRanges, lineColumnFromOffset, isSimpleTemplateLiteral } from './extractor/parsers/ast-utils.js'
+import { collectIgnoredLineRanges, lineColumnFromOffset, isSimpleTemplateLiteral, parseCodeSync } from './extractor/parsers/ast-utils.js'
 import { trimTextNode } from './extractor/parsers/jsx-parser.js'
 import { matchesFunctionPattern } from './extractor/utils/function-matcher.js'
 import { ASTVisitors } from './extractor/core/ast-visitors.js'
@@ -15,7 +15,7 @@ import { nativeExtensions, warnUnhandledFile } from './extractor/core/extractor.
 import { getNestedValue } from './utils/nested-object.js'
 import { getOutputPath, loadTranslationFile } from './utils/file-utils.js'
 import { parse as parseHtml, type ASTNode } from 'html-parse-stringify'
-import type { JSXElementChild } from '@swc/core'
+import type { JSXChild } from '@swc-next/core'
 import { loadMessageAnalyzer, lintMessageFormatResources, lintI18nextResources, interpolationNames, type MessageAnalyzer } from './utils/message-format.js'
 import { applyLintBaseline, lintBaselinePath, readLintBaseline, writeLintBaseline } from './utils/lint-baseline.js'
 import { shouldShowFunnel, recordFunnelShown } from './utils/funnel-msg-tracker.js'
@@ -47,15 +47,15 @@ function getCalleeNames (node: any): { calleeName: string, fullCalleeName: strin
   let fullCalleeName = ''
   if (node.callee) {
     if (node.callee.type === 'Identifier') {
-      calleeName = node.callee.value || node.callee.name || ''
+      calleeName = node.callee.name || ''
       fullCalleeName = calleeName
     } else if (node.callee.type === 'MemberExpression') {
       const parts: string[] = []
       let current: any = node.callee
       let computed = false
       while (current?.type === 'MemberExpression') {
-        if (current.property?.type === 'Identifier') {
-          parts.unshift(current.property.value || current.property.name)
+        if (!current.computed && current.property?.type === 'Identifier') {
+          parts.unshift(current.property.name)
         } else {
           computed = true
           break
@@ -66,13 +66,13 @@ function getCalleeNames (node: any): { calleeName: string, fullCalleeName: strin
         if (current?.type === 'ThisExpression') {
           parts.unshift('this')
         } else if (current?.type === 'Identifier') {
-          parts.unshift(current.value || current.name)
+          parts.unshift(current.name)
         } else {
           parts.length = 0
         }
       }
-      if (node.callee.property?.type === 'Identifier') {
-        calleeName = node.callee.property.value || node.callee.property.name
+      if (!node.callee.computed && node.callee.property?.type === 'Identifier') {
+        calleeName = node.callee.property.name
       }
       fullCalleeName = parts.length ? parts.join('.') : calleeName
     }
@@ -157,49 +157,22 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
     return values
   }
 
-  // Traverse AST for CallExpressions matching t() or i18n.t()
-  function walk (node: any, ancestors: any[]) {
-    if (!node || typeof node !== 'object') return
-    const currentAncestors = [...ancestors, node]
-
-    // Handle CallExpression nodes
-    if (node.type === 'CallExpression') {
-      handleCallExpression(node, currentAncestors)
-    }
-
-    // Recurse into all child nodes (arrays and objects), skip 'span'
-    for (const key of Object.keys(node)) {
-      if (key === 'span') continue
-      const child = node[key]
-      if (Array.isArray(child)) {
-        for (const item of child) {
-          if (item && typeof item === 'object') walk(item, currentAncestors)
-        }
-      } else if (child && typeof child === 'object') {
-        walk(child, currentAncestors)
-      }
-    }
-  }
-
   // Modularized CallExpression handler
-  function handleCallExpression (node: any, ancestors: any[]) {
+  function handleCallExpression (node: any) {
     if (isTranslationCall(node, config)) {
-      // Support both .expression and direct node for arguments
-      const arg0raw = node.arguments?.[0]
-      const arg1raw = node.arguments?.[1]
-      const arg2raw = node.arguments?.[2]
-      const arg0 = arg0raw?.expression ?? arg0raw
-      const arg1 = arg1raw?.expression ?? arg1raw
-      const arg2 = arg2raw?.expression ?? arg2raw
+      const arg0 = node.arguments?.[0]
+      const arg1 = node.arguments?.[1]
+      const arg2 = node.arguments?.[2]
 
       // Only check interpolation params if the first argument is a string literal or a selector
       const isSelector = arg0?.type === 'ArrowFunctionExpression'
-      if (arg0?.type === 'StringLiteral' || isSelector) {
-        const keyOrStr = arg0.value
+      const isStringArg0 = arg0?.type === 'Literal' && typeof arg0.value === 'string'
+      if (isStringArg0 || isSelector) {
+        const keyOrStr = isStringArg0 ? arg0.value : undefined
 
         // Detect 3-argument form: t('key', 'Default string {{foo}}', { foo })
         // In this form arg1 is the default string and arg2 is the params object.
-        const isThreeArgForm = arg1?.type === 'StringLiteral' && arg2 !== undefined
+        const isThreeArgForm = arg1?.type === 'Literal' && typeof arg1.value === 'string' && arg2 !== undefined
         const translationArg = isThreeArgForm ? arg1 : arg0
         const paramsArg = isThreeArgForm ? arg2 : arg1
 
@@ -215,14 +188,10 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
           const keys: string[] = []
           let unknown = false
           for (const p of object.properties) {
-            if (p.type === 'KeyValueProperty' && p.key) {
-              // Standard key:value property like { name: "value" }
-              if (p.key.type === 'Identifier' || p.key.type === 'StringLiteral') keys.push(p.key.value)
+            if (p.type === 'Property') {
+              if (!p.computed && p.key?.type === 'Identifier') keys.push(p.key.name)
+              else if (!p.computed && p.key?.type === 'Literal' && typeof p.key.value === 'string') keys.push(p.key.value)
               else unknown = true
-            } else if (p.type === 'ShorthandProperty' || p.type === 'Identifier') {
-              // Shorthand property like { hours, minutes }
-              const k = p.value ?? p.name
-              if (typeof k === 'string') keys.push(k)
             } else if (p.type === 'SpreadElement') {
               unknown = true
             }
@@ -241,10 +210,16 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
           const params = writtenKeys(paramsArg)
           paramKeys = params.keys
           unknownParams = params.unknown
-          const replace = paramsArg.properties.find((p: any) => p.type === 'KeyValueProperty' && (p.key?.type === 'Identifier' || p.key?.type === 'StringLiteral') && p.key.value === 'replace')
-          const replaceValue = replace ? (replace.value?.expression ?? replace.value) : undefined
+          const replace = paramsArg.properties.find(
+            (p: any) =>
+              p.type === 'Property' &&
+              !p.computed &&
+              ((p.key?.type === 'Identifier' && p.key.name === 'replace') ||
+                (p.key?.type === 'Literal' && p.key.value === 'replace'))
+          )
+          const replaceValue = replace?.value
           // i18next interpolates the variables of `replace` instead of the options when it is not a string
-          if (replaceValue && replaceValue.type !== 'StringLiteral') {
+          if (replaceValue && !(replaceValue.type === 'Literal' && typeof replaceValue.value === 'string')) {
             unusedKeys = params.keys.filter(k => !isI18nextOptionKey(k))
             if (replaceValue.type === 'ObjectExpression') {
               const replaceParams = writtenKeys(replaceValue)
@@ -258,11 +233,10 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
           }
         }
 
-        // spans are file-relative character indices here (normalizeSpansToCharIndices)
-        const searchText = isSelector ? code.slice(arg0.span.start, arg0.span.end) : (arg0.raw ?? `"${arg0.value}"`)
+        const searchText = isSelector ? code.slice(arg0.start, arg0.end) : (arg0.raw ?? `"${arg0.value}"`)
         callSites.push({
           node,
-          start: arg0.span?.start,
+          start: arg0.start,
           defaultString: isThreeArgForm ? (translationArg as any).value : undefined,
           key: isSelector ? undefined : keyOrStr,
           searchText,
@@ -275,7 +249,11 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
     }
   }
 
-  walk(ast, [])
+  walkAst(ast, {
+    CallExpression (node) {
+      handleCallExpression(node)
+    }
+  })
 
   // The line comes from the node's span, like for hardcoded strings (#283): a text search
   // would stop at any earlier occurrence of the key (a string, a comment, a skipped call),
@@ -387,12 +365,11 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
   const transComponents = new Set((config.extract.transComponents || ['Trans']).map(s => s.toLowerCase()))
 
   const lineOf = (node: any): number => {
-    const start = node?.span?.start
+    const start = node?.start
     if (typeof start === 'number') {
       const pos = lineColumnFromOffset(code, start)
       if (pos) return pos.line
     }
-    // ponytail: span normalisation failed (also degrades ignore handling); coarse line 1.
     return 1
   }
 
@@ -400,7 +377,7 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
   // earlier line than its visible text. Skip the leading whitespace to report the
   // line the punctuation actually sits on.
   const lineOfText = (node: any): number => {
-    const start = node?.span?.start
+    const start = node?.start
     if (typeof start === 'number' && typeof node.value === 'string') {
       const offset = node.value.length - node.value.trimStart().length
       const pos = lineColumnFromOffset(code, start + offset)
@@ -414,9 +391,9 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
   // descend into other call/member expressions, so `arr.indexOf(t('x')) + 1`
   // (numeric +, t() used only as a lookup argument) is not flagged.
   const isTranslatedConcatOperand = (node: any): boolean => {
-    let n = node?.expression ?? node
+    let n = node
     // Unwrap parenthesis / TS assertion wrappers.
-    while (n && (n.type === 'ParenthesisExpression' || n.type === 'TsAsExpression' || n.type === 'TsNonNullExpression' || n.type === 'TsConstAssertion')) {
+    while (n && (n.type === 'ParenthesizedExpression' || n.type === 'TSAsExpression' || n.type === 'TSNonNullExpression')) {
       n = n.expression
     }
     if (!n) return false
@@ -428,94 +405,86 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
   }
 
   const getJsxName = (el: any): string | null => {
-    const nameNode = el?.opening?.name ?? el?.name
+    const nameNode = el?.openingElement?.name ?? el?.name
     if (!nameNode) return null
-    if (nameNode.type === 'JSXIdentifier' || nameNode.type === 'Identifier') return nameNode.value ?? nameNode.name ?? null
+    if (nameNode.type === 'JSXIdentifier' || nameNode.type === 'Identifier') return nameNode.name ?? null
     // e.g. Foo.Trans → use the last segment
-    if (nameNode.type === 'JSXMemberExpression') return nameNode.property?.value ?? nameNode.property?.name ?? null
+    if (nameNode.type === 'JSXMemberExpression') return nameNode.property?.name ?? null
     return null
   }
 
-  const walk = (node: any, parent: any) => {
-    if (!node || typeof node !== 'object') return
-
-    // JS: `+` concatenation involving a t() call. Only report the outermost `+`
-    // of a chain (skip when the parent is also a `+`) so one chain = one issue.
-    if (concatEnabled && node.type === 'BinaryExpression' && node.operator === '+') {
-      const parentIsPlus = parent?.type === 'BinaryExpression' && parent.operator === '+'
-      if (!parentIsPlus && (isTranslatedConcatOperand(node.left) || isTranslatedConcatOperand(node.right))) {
-        issues.push({
-          text: 'Avoid string concatenation in translations. Use a single string with placeholders instead.',
-          line: lineOf(node),
-          type: 'concatenation',
-          severity,
-        })
+  const checkJsxChildren = (node: any) => {
+    if (!Array.isArray(node.children)) return
+    const children = node.children.filter((c: any) => c && typeof c === 'object')
+    const isUnit = (child: any): boolean => {
+      if (child.type === 'JSXElement') {
+        const name = getJsxName(child)
+        return !!name && transComponents.has(name.toLowerCase())
       }
+      if (child.type === 'JSXExpressionContainer') return isTranslationCall(child.expression, config)
+      return false
     }
 
-    // JSX: a sentence split across ≥2 adjacent translation units rendered as
-    // direct siblings — a <Trans> component or a `{t(...)}` expression. Covers
-    // <Trans>…</Trans><Trans>…</Trans>, <Trans>…</Trans>{t(…)} and {t(…)}{t(…)}.
-    if ((node.type === 'JSXElement' || node.type === 'JSXFragment') && Array.isArray(node.children)) {
-      const children = node.children.filter((c: any) => c && typeof c === 'object')
-      const isUnit = (child: any): boolean => {
-        if (child.type === 'JSXElement') {
-          const name = getJsxName(child)
-          return !!name && transComponents.has(name.toLowerCase())
-        }
-        if (child.type === 'JSXExpressionContainer') return isTranslationCall(child.expression, config)
-        return false
-      }
-
-      const units = children.filter(isUnit)
-      let reportedHere = false
-      if (concatEnabled && units.length >= 2) {
-        issues.push({
-          text: 'Avoid splitting text across multiple translations (<Trans> or t()). Use a single translation with placeholders instead.',
-          line: lineOf(units[0]),
-          type: 'concatenation',
-          severity,
-        })
-        reportedHere = true
-      }
-
-      // Punctuation glued onto a translation, e.g. `<Trans>Email</Trans>:` or
-      // `- <Trans>item</Trans>`. Skipped when the element was already reported
-      // above, so one problem yields one issue. Opt-in via config.
-      if (punctEnabled && !reportedHere) {
-        for (let i = 0; i < children.length; i++) {
-          const child = children[i]
-          if (child.type !== 'JSXText') continue
-          const trimmed = child.value.trim()
-          if (!trimmed || !PUNCTUATION_ONLY_RE.test(trimmed)) continue
-          // Only flag when it actually abuts a translation (previous or next
-          // non-blank sibling), not when it merely shares a parent.
-          const prev = children.slice(0, i).reverse().find((c: any) => c.type !== 'JSXText' || c.value.trim())
-          const next = children.slice(i + 1).find((c: any) => c.type !== 'JSXText' || c.value.trim())
-          const neighbour = [prev, next].find(c => c && isUnit(c))
-          if (!neighbour) continue
-          issues.push({
-            text: `Avoid concatenating punctuation ("${trimmed}") with a translation. Include it in the translation string or use semantic markup, since punctuation spacing and form differ across languages.`,
-            line: lineOfText(child),
-            type: 'concatenation',
-            severity: punctSeverity,
-          })
-        }
-      }
+    const units = children.filter(isUnit)
+    let reportedHere = false
+    if (concatEnabled && units.length >= 2) {
+      issues.push({
+        text: 'Avoid splitting text across multiple translations (<Trans> or t()). Use a single translation with placeholders instead.',
+        line: lineOf(units[0]),
+        type: 'concatenation',
+        severity,
+      })
+      reportedHere = true
     }
 
-    for (const key of Object.keys(node)) {
-      if (key === 'span') continue
-      const child = node[key]
-      if (Array.isArray(child)) {
-        for (const item of child) walk(item, node)
-      } else if (child && typeof child === 'object') {
-        walk(child, node)
+    // Punctuation glued onto a translation, e.g. `<Trans>Email</Trans>:` or
+    // `- <Trans>item</Trans>`. Skipped when the element was already reported
+    // above, so one problem yields one issue. Opt-in via config.
+    if (punctEnabled && !reportedHere) {
+      for (let i = 0; i < children.length; i++) {
+        const child = children[i]
+        if (child.type !== 'JSXText') continue
+        const trimmed = child.value.trim()
+        if (!trimmed || !PUNCTUATION_ONLY_RE.test(trimmed)) continue
+        // Only flag when it actually abuts a translation (previous or next
+        // non-blank sibling), not when it merely shares a parent.
+        const prev = children.slice(0, i).reverse().find((c: any) => c.type !== 'JSXText' || c.value.trim())
+        const next = children.slice(i + 1).find((c: any) => c.type !== 'JSXText' || c.value.trim())
+        const neighbour = [prev, next].find(c => c && isUnit(c))
+        if (!neighbour) continue
+        issues.push({
+          text: `Avoid concatenating punctuation ("${trimmed}") with a translation. Include it in the translation string or use semantic markup, since punctuation spacing and form differ across languages.`,
+          line: lineOfText(child),
+          type: 'concatenation',
+          severity: punctSeverity,
+        })
       }
     }
   }
 
-  walk(ast, null)
+  walkAst(ast, {
+    BinaryExpression (node: any, ctx) {
+      // JS: `+` concatenation involving a t() call. Only report the outermost `+`
+      // of a chain (skip when the parent is also a `+`) so one chain = one issue.
+      if (concatEnabled && node.operator === '+') {
+        const parentIsPlus = ctx.parent?.type === 'BinaryExpression' && ctx.parent.operator === '+'
+        if (!parentIsPlus && (isTranslatedConcatOperand(node.left) || isTranslatedConcatOperand(node.right))) {
+          issues.push({
+            text: 'Avoid string concatenation in translations. Use a single string with placeholders instead.',
+            line: lineOf(node),
+            type: 'concatenation',
+            severity,
+          })
+        }
+      }
+    },
+    JSXElement (node) {
+      checkJsxChildren(node)
+    },
+    JSXFragment (node) {
+      checkJsxChildren(node)
+    }
+  })
   return issues
 }
 
@@ -547,27 +516,27 @@ type TransChild =
 
 // The children as the extractor counts them for the default value (swcChildrenToReactNodes in jsx-parser.ts):
 // whitespace with a line break and {/* comments */} are no children, a {' '} is one
-function transChildren (children: JSXElementChild[]): TransChild[] {
+function transChildren (children: JSXChild[]): TransChild[] {
   const result: TransChild[] = []
   for (const child of children) {
     if (child.type === 'JSXText') {
       const text = trimTextNode(child.value)
       if (text !== null) result.push({ kind: 'text', text })
     } else if (child.type === 'JSXElement' || child.type === 'JSXFragment') {
-      const opening = child.type === 'JSXElement' ? child.opening : undefined
+      const opening = child.type === 'JSXElement' ? child.openingElement : undefined
       result.push({
         kind: 'element',
         // only an HTML element (<p>) matches a kept HTML tag of the translation
-        name: opening?.name.type === 'Identifier' && /^[a-z]/.test(opening.name.value) ? opening.name.value : undefined,
+        name: opening?.name.type === 'JSXIdentifier' && /^[a-z]/.test(opening.name.name) ? opening.name.name : undefined,
         children: transChildren(child.children),
-        dynamicList: !!opening?.attributes.some(a => a.type === 'JSXAttribute' && a.name.type === 'Identifier' && a.name.value === 'i18nIsDynamicList'),
+        dynamicList: !!opening?.attributes.some(a => a.type === 'JSXAttribute' && a.name.type === 'JSXIdentifier' && a.name.name === 'i18nIsDynamicList'),
       })
     } else if (child.type === 'JSXExpressionContainer') {
       let expr: any = child.expression
-      while (expr.type === 'TsAsExpression' || expr.type === 'ParenthesisExpression') expr = expr.expression
+      while (expr.type === 'TSAsExpression' || expr.type === 'ParenthesizedExpression') expr = expr.expression
       if (expr.type === 'JSXEmptyExpression') continue
-      if (expr.type === 'StringLiteral') result.push({ kind: 'text', text: expr.value })
-      else if (expr.type === 'TemplateLiteral' && isSimpleTemplateLiteral(expr)) result.push({ kind: 'text', text: expr.quasis[0].raw })
+      if (expr.type === 'Literal' && typeof expr.value === 'string') result.push({ kind: 'text', text: expr.value })
+      else if (expr.type === 'TemplateLiteral' && isSimpleTemplateLiteral(expr)) result.push({ kind: 'text', text: expr.quasis[0].value.raw })
       else result.push({ kind: 'other' })
     } else {
       result.push({ kind: 'other' })
@@ -657,11 +626,11 @@ async function lintTransIndices (ast: any, code: string, config: I18nextToolkitC
   const aliases = importAliases(ast)
   const issues: LintIssue[] = []
   for (const [node, keys] of extractedKeysByNode(ast, code, config)) {
-    if (node?.type !== 'JSXElement' || !transComponents.includes(jsxElementName(node.opening.name, aliases) ?? '')) continue
-    if (node.opening.attributes.some((a: any) => a.type === 'JSXAttribute' && a.name?.value === 'components')) continue
+    if (node?.type !== 'JSXElement' || !transComponents.includes(jsxElementName(node.openingElement.name, aliases) ?? '')) continue
+    if (node.openingElement.attributes.some((a: any) => a.type === 'JSXAttribute' && a.name?.name === 'components')) continue
     const children = transChildren(node.children)
     if (!children.length) continue
-    const line = lineColumnFromOffset(code, node.span.start)?.line ?? 0
+    const line = lineColumnFromOffset(code, node.start)?.line ?? 0
     const checked = new Set<string>()
     for (const { key, ns } of keys) {
       const namespace = fileNamespace(ns)
@@ -778,24 +747,22 @@ export class Linter extends EventEmitter<LinterEventMap> {
         const isTypeScriptFile = effectiveExt === '.ts' || effectiveExt === '.tsx' || effectiveExt === '.mts' || effectiveExt === '.cts'
         const isTSX = effectiveExt === '.tsx'
         const isJSX = effectiveExt === '.jsx'
+        const lang = isTSX ? 'tsx' : isTypeScriptFile ? 'ts' : isJSX ? 'jsx' : 'js'
 
         let ast: any
         try {
-          ast = await parse(code, {
-            syntax: isTypeScriptFile ? 'typescript' : 'ecmascript',
-            tsx: isTSX,
-            jsx: isJSX,
-            decorators: true
-          })
+          ast = parseCodeSync(code, {
+            lang,
+            sourceType: 'module',
+          }).program
         } catch (err) {
           // Fallback for .ts files with JSX
           if (fileExt === '.ts' && !isTSX) {
             try {
-              ast = await parse(code, {
-                syntax: 'typescript',
-                tsx: true,
-                decorators: true
-              })
+              ast = parseCodeSync(code, {
+                lang: 'tsx',
+                sourceType: 'module',
+              }).program
               this.emit('progress', { message: `Parsed ${file} using TSX fallback` })
             } catch (err2) {
               const wrapped = this.wrapError(err2)
@@ -805,11 +772,10 @@ export class Linter extends EventEmitter<LinterEventMap> {
           // Fallback for .js and .mjs files with JSX
           } else if ((fileExt === '.js' || fileExt === '.mjs') && !isJSX) {
             try {
-              ast = await parse(code, {
-                syntax: 'ecmascript',
-                jsx: true,
-                decorators: true
-              })
+              ast = parseCodeSync(code, {
+                lang: 'jsx',
+                sourceType: 'module',
+              }).program
               this.emit('progress', { message: `Parsed ${file} using JSX fallback` })
             } catch (err2) {
               const wrapped = this.wrapError(err2)
@@ -819,10 +785,10 @@ export class Linter extends EventEmitter<LinterEventMap> {
           // Plugin output that is TypeScript but not TSX, e.g. a generic arrow function `<T>(x: T) => x`
           } else if (!isNativeExt) {
             try {
-              ast = await parse(code, {
-                syntax: 'typescript',
-                decorators: true
-              })
+              ast = parseCodeSync(code, {
+                lang: 'ts',
+                sourceType: 'module',
+              }).program
             } catch (err2) {
               const wrapped = this.wrapError(err2)
               this.emit('error', wrapped)
@@ -833,18 +799,6 @@ export class Linter extends EventEmitter<LinterEventMap> {
             this.emit('error', wrapped)
             continue
           }
-        }
-
-        // Normalise AST spans to file-relative character indices so the ignore
-        // directive can resolve the line range of the JSX element it precedes,
-        // lintTransIndices reports the line of a <Trans>, and findHardcodedStrings
-        // and lintInterpolationParams report the line of each node (both fall
-        // back to a text search when a span is unavailable).
-        try {
-          normalizeSpansToCharIndices(ast, code)
-        } catch {
-          // If span normalisation fails for any reason, fall back to text-based
-          // issue detection without block-scoped ignore support.
         }
 
         // Collect hardcoded string issues
@@ -1161,25 +1115,18 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
   // Helper: robustly extract a JSX element name from different node shapes
   const extractJSXName = (node: any): string | null => {
     if (!node) return null
-    // node might be JSXOpeningElement / JSXSelfClosingElement (has .name)
-    const nameNode = node.name ?? node.opening?.name ?? node.opening?.name
-    if (!nameNode) {
-      // maybe this node is a full JSXElement with opening.name
-      if (node.opening?.name) return extractJSXName({ name: node.opening.name })
-      return null
-    }
+    const nameNode = node.name ?? node.openingElement?.name
+    if (!nameNode) return null
 
     const fromIdentifier = (n: any): string | null => {
       if (!n) return null
-      if (n.type === 'JSXIdentifier' && (n.name || n.value)) return (n.name ?? n.value)
-      if (n.type === 'Identifier' && (n.name || n.value)) return (n.name ?? n.value)
+      if ((n.type === 'JSXIdentifier' || n.type === 'Identifier') && n.name) return n.name
       if (n.type === 'JSXMemberExpression') {
         const object = fromIdentifier(n.object)
         const property = fromIdentifier(n.property)
         return object && property ? `${object}.${property}` : (property ?? object)
       }
-      // fallback attempts
-      return n.name ?? n.value ?? n.property?.name ?? n.property?.value ?? null
+      return n.name ?? n.property?.name ?? null
     }
 
     const rawName = fromIdentifier(nameNode)
@@ -1262,35 +1209,29 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
   }
 
   // --- PHASE 1: Collect all potentially problematic nodes ---
-  const walk = (node: any, ancestors: any[]) => {
-    if (!node || typeof node !== 'object') return
-
-    const currentAncestors = [...ancestors, node]
-
-    if (node.type === 'JSXText') {
+  walkAst(ast, {
+    JSXText (node: any, ctx) {
       // If acceptedAttributesSet exists but acceptedTagsSet does not, we're in attribute-only mode:
       // do not collect JSXText nodes when attribute-only mode is active.
       // (acceptedTags: 'all' is not attribute-only mode — it lints text in every tag.)
-      if (attributesOnly) {
-        // attribute-only mode: skip JSXText
-      } else {
-        const isIgnored = isWithinIgnoredElement(currentAncestors)
-        if (!isIgnored) {
-          const text = node.value.trim()
-          if (text && text.length > 1 && text !== '...' && !isUrlOrPath(text) && isNaN(Number(text)) && !text.startsWith('{{')) {
-            nodesToLint.push(node)
-          }
+      if (attributesOnly) return
+      const isIgnored = isWithinIgnoredElement(ctx.ancestors())
+      if (!isIgnored) {
+        const text = node.value.trim()
+        if (text && text.length > 1 && text !== '...' && !isUrlOrPath(text) && isNaN(Number(text)) && !text.startsWith('{{')) {
+          nodesToLint.push(node)
         }
       }
-    }
-
-    if (node.type === 'StringLiteral') {
-      const parent = currentAncestors[currentAncestors.length - 2]
-      const grandparent = currentAncestors[currentAncestors.length - 3]
+    },
+    Literal (node: any, ctx) {
+      if (typeof node.value !== 'string') return
+      const ancestors = ctx.ancestors()
+      const parent = ctx.parent
+      const grandparent = ancestors[ancestors.length - 2]
       // Determine whether this attribute is inside any ignored element (handles nested Trans etc.)
-      const insideIgnored = isWithinIgnoredElement(currentAncestors)
+      const insideIgnored = isWithinIgnoredElement(ancestors)
 
-      // A StringLiteral can be an attribute value in two forms:
+      // A string Literal can be an attribute value in two forms:
       //   <tag attr="value" />       → parent is JSXAttribute
       //   <tag attr={"value"} />     → parent is JSXExpressionContainer, grandparent is JSXAttribute
       const attrNode = parent?.type === 'JSXAttribute'
@@ -1302,8 +1243,8 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
         const attrNameLower = rawAttrName ? String(rawAttrName).toLowerCase() : null
         // Check tag-level acceptance if acceptedTagsSet provided: attributes should only be considered
         // when the nearest enclosing element is accepted. Use the ancestors above the attrNode.
-        const attrNodeIdx = currentAncestors.indexOf(attrNode)
-        const parentElement = currentAncestors.slice(0, attrNodeIdx).reverse().find(a => a && typeof a === 'object' && (a.type === 'JSXElement' || a.type === 'JSXOpeningElement' || a.type === 'JSXSelfClosingElement'))
+        const attrNodeIdx = ancestors.indexOf(attrNode)
+        const parentElement = ancestors.slice(0, attrNodeIdx).reverse().find(a => a && typeof a === 'object' && (a.type === 'JSXElement' || a.type === 'JSXOpeningElement'))
         if (acceptedTagsSet && parentElement) {
           const parentName = extractJSXName(parentElement)
           if (!parentName || !acceptedTagsSet.has(String(parentName).toLowerCase())) {
@@ -1316,8 +1257,9 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
         }
 
         // If accepted attributes are set (per element or globally), only lint attributes explicitly accepted.
+        const elementNameNode = parentElement?.name ?? parentElement?.openingElement?.name
         const shouldLintAttribute = attributeRules
-          ? (attrNameLower != null && resolveElementAttributes(attributeRules, jsxElementName(parentElement?.name, aliases)).accepted.has(attrNameLower))
+          ? (attrNameLower != null && resolveElementAttributes(attributeRules, jsxElementName(elementNameNode, aliases)).accepted.has(attrNameLower))
           : acceptedAttributesSet
             ? (attrNameLower != null && acceptedAttributesSet.has(attrNameLower))
             : (attrNameLower != null ? !ignoredAttributes.has(attrNameLower) : false)
@@ -1346,29 +1288,16 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
         }
       }
     }
+  })
 
-    // Recurse into children
-    for (const key of Object.keys(node)) {
-      if (key === 'span') continue
-      const child = node[key]
-      if (Array.isArray(child)) {
-        child.forEach(item => walk(item, currentAncestors))
-      } else if (child && typeof child === 'object') {
-        walk(child, currentAncestors)
-      }
-    }
-  }
-
-  walk(ast, []) // Run the walk to collect nodes
-
-  // --- PHASE 2: Resolve line numbers from the (already normalised) node spans,
-  // falling back to a tracked text search when a span is unavailable. Searching
+  // --- PHASE 2: Resolve line numbers from node offsets,
+  // falling back to a tracked text search when a start offset is unavailable. Searching
   // the raw source misreports short strings that also occur as a substring
   // earlier in the file (283: "in" inside "settings.scss"), which in turn breaks
   // the ignore directives, since those are correlated by line.
   let lastSearchIndex = 0
   for (const node of nodesToLint) {
-    const start = node?.span?.start
+    const start = node?.start
     if (typeof start === 'number') {
       // A JSXText span starts right after the preceding tag, so skip its leading
       // whitespace to report the line the visible text actually sits on.

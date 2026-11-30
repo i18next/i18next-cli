@@ -1,4 +1,4 @@
-import type { Module, Node } from '@swc/core'
+import type { Program, Node } from '@swc-next/core'
 import type { PluginContext, I18nextToolkitConfig, Logger, ASTVisitorHooks, ScopeInfo, ExtractedKey } from '../../types.js'
 import { ScopeManager } from '../parsers/scope-manager.js'
 import { ExpressionResolver } from '../parsers/expression-resolver.js'
@@ -25,9 +25,9 @@ const ITERATION_METHODS = {
 // `FC<Props>` / `React.FC<Props>` / `FunctionComponent<Props>` → `Props`
 const COMPONENT_TYPES = new Set(['FC', 'FunctionComponent', 'VFC', 'VoidFunctionComponent'])
 function componentPropsType (type: any): any {
-  if (type?.type !== 'TsTypeReference') return undefined
-  const name = type.typeName?.type === 'TsQualifiedName' ? type.typeName.right?.value : type.typeName?.value
-  return COMPONENT_TYPES.has(name) ? type.typeParams?.params?.[0] : undefined
+  if (type?.type !== 'TSTypeReference') return undefined
+  const name = type.typeName?.type === 'TSQualifiedName' ? type.typeName.right?.name : type.typeName?.name
+  return COMPONENT_TYPES.has(name) ? type.typeArguments?.params?.[0] : undefined
 }
 
 // `memo(fn)` / `forwardRef(fn)` → `fn`, and which type argument types its props:
@@ -35,9 +35,9 @@ function componentPropsType (type: any): any {
 const PROPS_TYPE_ARG: Record<string, number> = { memo: 0, forwardRef: 1 }
 function reactWrapper (node: any): { fn: any, propsTypeIndex: number } | undefined {
   if (node?.type !== 'CallExpression') return undefined
-  const name = node.callee?.type === 'MemberExpression' ? node.callee.property?.value : node.callee?.value
+  const name = node.callee?.type === 'MemberExpression' ? node.callee.property?.name : node.callee?.name
   const propsTypeIndex = PROPS_TYPE_ARG[name]
-  return propsTypeIndex === undefined ? undefined : { fn: unwrapParens(node.arguments?.[0]?.expression), propsTypeIndex }
+  return propsTypeIndex === undefined ? undefined : { fn: unwrapParens(node.arguments?.[0]), propsTypeIndex }
 }
 
 /**
@@ -150,7 +150,7 @@ export class ASTVisitors {
    * local bindings from one file do not bleed into another; the shared tables accumulate
    * across all calls and are intentionally NOT cleared here.
    */
-  public preScanForConstants (node: Module): void {
+  public preScanForConstants (node: Program): void {
     this.expressionResolver.resetFileSymbols()
     this.expressionResolver.recording = true
     try {
@@ -177,8 +177,6 @@ export class ASTVisitors {
         this.expressionResolver.captureVariableDeclarator(node)
         break
       case 'TSEnumDeclaration':
-      case 'TsEnumDeclaration':
-      case 'TsEnumDecl':
         // Enums → ExpressionResolver.sharedEnumTable. Needed in pre-scan so
         // that function bodies referencing enum members (e.g. `return
         // OrganizationType.ROUTING`) can be resolved by the body-inference
@@ -186,21 +184,17 @@ export class ASTVisitors {
         // in the same file.
         this.expressionResolver.captureEnumDeclaration(node)
         break
-      case 'TsTypeAliasDeclaration':
       case 'TSTypeAliasDeclaration':
-      case 'TsTypeAliasDecl':
         // Type aliases → ExpressionResolver.sharedTypeAliasTable
         this.expressionResolver.captureTypeAliasDeclaration(node)
         break
-      case 'TsInterfaceDeclaration':
       case 'TSInterfaceDeclaration':
-      case 'TsInterfaceDecl':
         // Interfaces → ExpressionResolver.objectTypeTable, so params typed by
         // them (`{ size }: IProps`) resolve to their string-literal unions.
         this.expressionResolver.captureInterfaceDeclaration(node)
         break
       case 'FunctionDeclaration':
-      case 'FnDecl':
+      case 'TSDeclareFunction':
         // Return-type annotations or inferred return values for t(fn()) patterns
         this.expressionResolver.captureFunctionDeclaration(node)
         break
@@ -215,7 +209,7 @@ export class ASTVisitors {
     }
 
     for (const key in node) {
-      if (key === 'span') continue
+      if (key === 'start' || key === 'end') continue
       const child = node[key]
       if (Array.isArray(child)) {
         for (const item of child) {
@@ -232,9 +226,9 @@ export class ASTVisitors {
    * Main entry point for AST traversal.
    * Creates a root scope and begins the recursive walk through the syntax tree.
    *
-   * @param node - The root module node to traverse
+   * @param node - The root program node to traverse
    */
-  public visit (node: Module): void {
+  public visit (node: Program): void {
     // Reset any per-file scope state to avoid leaking scopes between files.
     this.scopeManager.reset()
     // Reset per-file captured variables in the expression resolver so variables from other files don't leak.
@@ -274,9 +268,7 @@ export class ASTVisitors {
     // method bodies can inherit the namespace/keyPrefix from the field.
     if (
       node.type === 'ClassDeclaration' ||
-      node.type === 'ClassExpression' ||
-      node.type === 'ClassDecl' ||
-      node.type === 'ClassExpr'
+      node.type === 'ClassExpression'
     ) {
       this.scopeManager.enterClassScope()
       isNewClassScope = true
@@ -284,16 +276,11 @@ export class ASTVisitors {
       const classBody: any[] = Array.isArray(node.body) ? node.body : (node.body?.body ?? [])
       for (const member of classBody) {
         if (!member || typeof member !== 'object') continue
-        if (
-          member.type === 'ClassProperty' ||
-          member.type === 'PrivateProperty' ||
-          member.type === 'PropertyDefinition' ||
-          member.type === 'ClassPrivateProperty'
-        ) {
+        if (member.type === 'PropertyDefinition') {
           let fieldName: string | undefined
           const key = member.key
-          if (key?.type === 'Identifier') fieldName = key.value ?? key.name
-          else if (key?.type === 'PrivateName') fieldName = '#' + (key.value ?? key.name ?? key.id?.value ?? key.id?.name)
+          if (key?.type === 'Identifier') fieldName = key.name
+          else if (key?.type === 'PrivateIdentifier') fieldName = '#' + key.name
           if (!fieldName) continue
           this.scopeManager.registerClassField(fieldName, member.value)
         }
@@ -304,55 +291,47 @@ export class ASTVisitors {
     const leaveParameters = Array.isArray(node.params) ? this.expressionResolver.enterParameters(node) : undefined
 
     // ENTER SCOPE for functions
-    // Accept many SWC/TS AST variants for function-like nodes (declarations, expressions, arrow functions)
     if (
-      node.type === 'Function' ||
       node.type === 'FunctionDeclaration' ||
-      node.type === 'FunctionDecl' ||
-      node.type === 'FnDecl' ||
       node.type === 'ArrowFunctionExpression' ||
-      node.type === 'FunctionExpression' ||
-      node.type === 'MethodDefinition' ||
-      node.type === 'ClassMethod' ||
-      node.type === 'ObjectMethod'
+      node.type === 'FunctionExpression'
     ) {
       this.scopeManager.enterScope()
       isNewScope = true
 
       // `<Ns extends 'a' | 'b'>(t: TFunction<Ns>)` → constraint lookup for type params
       const typeParamConstraints: Record<string, any> = {}
-      for (const tp of (node.typeParameters?.parameters ?? node.typeParameters?.params ?? [])) {
-        const name = tp?.name?.value ?? tp?.name?.name
+      for (const tp of (node.typeParameters?.params ?? [])) {
+        const name = tp?.name?.name
         if (name && tp.constraint) typeParamConstraints[name] = tp.constraint
       }
 
-      const params = (node.params && Array.isArray(node.params)) ? node.params : (node.params || [])
+      const params = Array.isArray(node.params) ? node.params : []
       for (const p of params) {
-        // handle common param shapes: Identifier, AssignmentPattern (default), RestElement ignored
+        // handle common param shapes: Identifier, AssignmentPattern (default), RestElement, TSParameterProperty
         let ident: any
         if (!p) continue
         // The props of `const C: React.FC<Props> = (props) => …` are typed by `Props`
         const inheritedType = p === params[0] ? this.componentPropsTypes.get(node) : undefined
 
+        // Unwrap TSParameterProperty (`constructor(private t: TFunction<'ns'>)`)
+        const pat = p.type === 'TSParameterProperty' ? p.parameter : p
         // Destructured object param: `function f({ size }: IProps)`.
         // Bind each destructured local name to its interface member's values.
-        const pat = p.pat ?? p.pattern ?? p
-        if (pat.type === 'ObjectPattern') {
+        if (pat?.type === 'ObjectPattern') {
           const patType = pat.typeAnnotation?.typeAnnotation ?? pat.typeAnnotation ?? inheritedType
           const members = this.expressionResolver.resolveTypeMembers(patType)
           for (const prop of (pat.properties ?? [])) {
-            // `{ size }` / `{ size = 'all' }` → AssignmentPatternProperty (local name is the key)
-            // `{ size: s }` / `{ size: s = 'all' }` → KeyValuePatternProperty
-            const memberName = prop?.key?.value
-            let localNode = prop?.type === 'KeyValuePatternProperty' ? prop.value : prop?.key
-            if (localNode?.type === 'AssignmentPattern') localNode = localNode.left
-            const localName = localNode?.type === 'Identifier' ? localNode.value : undefined
+            if (prop?.type !== 'Property') continue
+            const memberName = prop.key?.type === 'Identifier'
+              ? prop.key.name
+              : (prop.key?.type === 'Literal' ? String(prop.key.value) : undefined)
+            const localNode = prop.value?.type === 'AssignmentPattern' ? prop.value.left : prop.value
+            const localName = localNode?.type === 'Identifier' ? localNode.name : undefined
             if (!memberName || !localName) continue
             // `({ ns = 'x' })` → `useTranslation(ns)` resolves to the default
-            const defaultNode = prop?.type === 'AssignmentPatternProperty'
-              ? prop.value
-              : (prop?.value?.type === 'AssignmentPattern' ? prop.value.right : undefined)
-            if (defaultNode?.type === 'StringLiteral') {
+            const defaultNode = prop.value?.type === 'AssignmentPattern' ? prop.value.right : undefined
+            if (defaultNode?.type === 'Literal' && typeof defaultNode.value === 'string') {
               this.scopeManager.setParamDefault(localName, defaultNode.value)
               if (!paramDefaults) paramDefaults = []
               paramDefaults.push(localName)
@@ -366,48 +345,30 @@ export class ASTVisitors {
           continue
         }
 
-        // direct identifier (arrow fn params etc)
-        if (p.type === 'Identifier') ident = p
+        // direct identifier (arrow fn params, function params, etc.)
+        if (pat?.type === 'Identifier') ident = pat
         // default params: (x = ...) -> AssignmentPattern.left
-        else if (p.type === 'AssignmentPattern' && p.left && p.left.type === 'Identifier') ident = p.left
+        else if (pat?.type === 'AssignmentPattern' && pat.left?.type === 'Identifier') ident = pat.left
         // rest: (...args)
-        else if (p.type === 'RestElement' && p.argument && p.argument.type === 'Identifier') ident = p.argument
-        // SWC/TS often wrap params: { pat: Identifier } or { pattern: Identifier } or FnParam/Param
-        else if ((p.type === 'Param' || p.type === 'FnParam' || p.type === 'Arg') && p.pat && p.pat.type === 'Identifier') ident = p.pat
-        else if ((p.type === 'Param' || p.type === 'FnParam' || p.type === 'Arg') && p.pattern && p.pattern.type === 'Identifier') ident = p.pattern
-        else if (p.pat && p.pat.type === 'Identifier') ident = p.pat
-        // function f(ns = 'x') → Param { pat: AssignmentPattern }
-        else if (p.pat?.type === 'AssignmentPattern' && p.pat.left?.type === 'Identifier') ident = p.pat.left
-        else if (p.pattern && p.pattern.type === 'Identifier') ident = p.pattern
-        // some parsers expose .param or .left.param shapes
-        else if ((p.left && p.left.param && p.left.param.type === 'Identifier')) ident = p.left.param
-        else if ((p.param && p.param.type === 'Identifier')) ident = p.param
+        else if (pat?.type === 'RestElement' && pat.argument?.type === 'Identifier') ident = pat.argument
 
         if (!ident) continue
-        const paramKey = (ident.value ?? ident.name) as string | undefined
+        const paramKey = ident.name as string | undefined
         if (!paramKey) continue
 
         // `(ns = 'x') =>` → `useTranslation(ns)` resolves to the default
-        const assign = p.type === 'AssignmentPattern' ? p : (p.pat?.type === 'AssignmentPattern' ? p.pat : undefined)
-        if (assign?.right?.type === 'StringLiteral') {
+        const assign = pat?.type === 'AssignmentPattern' ? pat : undefined
+        if (assign?.right?.type === 'Literal' && typeof assign.right.value === 'string') {
           this.scopeManager.setParamDefault(paramKey, assign.right.value)
           if (!paramDefaults) paramDefaults = []
           paramDefaults.push(paramKey)
         }
 
         // Try to locate TypeScript type node carried on the identifier.
-        const rawTypeAnn: any = (ident.typeAnnotation ?? p.typeAnnotation ?? (p.left && p.left.typeAnnotation) ?? inheritedType) as any
-        let typeAnn: any | undefined
-        if (rawTypeAnn) {
-          // SWC may wrap the actual TS type in a wrapper like TsTypeAnn / TsTypeAnnotation
-          if (rawTypeAnn.type === 'TsTypeAnn' || rawTypeAnn.type === 'TsTypeAnnotation') {
-            typeAnn = rawTypeAnn.typeAnnotation ?? rawTypeAnn
-          } else {
-            typeAnn = rawTypeAnn
-          }
-        } else {
-          typeAnn = undefined
-        }
+        const rawTypeAnn: any = (ident.typeAnnotation ?? pat.typeAnnotation ?? (pat.left && pat.left.typeAnnotation) ?? inheritedType) as any
+        const typeAnn: any | undefined = rawTypeAnn?.type === 'TSTypeAnnotation'
+          ? rawTypeAnn.typeAnnotation
+          : rawTypeAnn
 
         this.bindTFunctionParam(paramKey, typeAnn, typeParamConstraints)
         // `props: { t: TFunction<'ns'> }` → bind `props.t` so `props.t('key')` resolves
@@ -464,25 +425,19 @@ export class ASTVisitors {
         break
       }
       case 'TSEnumDeclaration':
-      case 'TsEnumDeclaration':
-      case 'TsEnumDecl':
         // capture enums into resolver symbol table
         this.expressionResolver.captureEnumDeclaration(node)
         break
       // pattern 2: capture type aliases so `declare const x: Alias` can be resolved
-      case 'TsTypeAliasDeclaration':
       case 'TSTypeAliasDeclaration':
-      case 'TsTypeAliasDecl':
         this.expressionResolver.captureTypeAliasDeclaration(node)
         break
-      case 'TsInterfaceDeclaration':
       case 'TSInterfaceDeclaration':
-      case 'TsInterfaceDecl':
         this.expressionResolver.captureInterfaceDeclaration(node)
         break
       // pattern 3: capture function return types so `t(fn())` can be resolved
       case 'FunctionDeclaration':
-      case 'FnDecl':
+      case 'TSDeclareFunction':
         this.expressionResolver.captureFunctionDeclaration(node)
         break
       case 'CallExpression': {
@@ -535,7 +490,7 @@ export class ASTVisitors {
     // --- RECURSION ---
     // Recurse into the children of the current node
     for (const key in node) {
-      if (key === 'span') continue
+      if (key === 'start' || key === 'end') continue
 
       const child = node[key]
       if (Array.isArray(child)) {
@@ -559,7 +514,7 @@ export class ASTVisitors {
             continue
           }
           // enum declarations
-          if (item.id && Array.isArray(item.members)) {
+          if (item.type === 'TSEnumDeclaration') {
             this.expressionResolver.captureEnumDeclaration(item)
           }
           // Bare VariableDeclaration — only declarators that have an init
@@ -571,9 +526,12 @@ export class ASTVisitors {
               }
             }
           }
-          // ExportDeclaration wrapping VariableDeclaration — only inited declarators
-          if ((item.type === 'ExportDeclaration' || item.type === 'ExportNamedDeclaration') && item.declaration) {
+          // ExportNamedDeclaration wrapping VariableDeclaration or TSEnumDeclaration
+          if (item.type === 'ExportNamedDeclaration' && item.declaration) {
             const inner = item.declaration
+            if (inner.type === 'TSEnumDeclaration') {
+              this.expressionResolver.captureEnumDeclaration(inner)
+            }
             if (inner.type === 'VariableDeclaration' && Array.isArray(inner.declarations)) {
               for (const vd of inner.declarations) {
                 if (vd?.type === 'VariableDeclarator' && vd.init) {
@@ -589,18 +547,18 @@ export class ASTVisitors {
         for (const item of child) {
           if (!item || typeof item !== 'object') continue
 
-          if (item.type === 'TsTypeAliasDeclaration' || item.type === 'TSTypeAliasDeclaration' || item.type === 'TsTypeAliasDecl') {
+          if (item.type === 'TSTypeAliasDeclaration') {
             this.expressionResolver.captureTypeAliasDeclaration(item)
           }
-          if (item.type === 'FunctionDeclaration' || item.type === 'FnDecl') {
+          if (item.type === 'FunctionDeclaration' || item.type === 'TSDeclareFunction') {
             this.expressionResolver.captureFunctionDeclaration(item)
           }
-          if ((item.type === 'ExportDeclaration' || item.type === 'ExportNamedDeclaration') && item.declaration) {
+          if (item.type === 'ExportNamedDeclaration' && item.declaration) {
             const inner = item.declaration
-            if (inner.type === 'TsTypeAliasDeclaration' || inner.type === 'TSTypeAliasDeclaration' || inner.type === 'TsTypeAliasDecl') {
+            if (inner.type === 'TSTypeAliasDeclaration') {
               this.expressionResolver.captureTypeAliasDeclaration(inner)
             }
-            if (inner.type === 'FunctionDeclaration' || inner.type === 'FnDecl') {
+            if (inner.type === 'FunctionDeclaration' || inner.type === 'TSDeclareFunction') {
               this.expressionResolver.captureFunctionDeclaration(inner)
             }
           }
@@ -634,8 +592,8 @@ export class ASTVisitors {
               }
             }
           }
-          // ExportDeclaration wrapping — same logic
-          if ((item.type === 'ExportDeclaration' || item.type === 'ExportNamedDeclaration') && item.declaration) {
+          // ExportNamedDeclaration wrapping — same logic
+          if (item.type === 'ExportNamedDeclaration' && item.declaration) {
             const inner = item.declaration
             if (inner.type === 'VariableDeclaration' && Array.isArray(inner.declarations)) {
               for (const vd of inner.declarations) {
@@ -708,16 +666,13 @@ export class ASTVisitors {
     // Small helpers to robustly extract the referenced type name and literal string
     const extractTypeName = (ta: any): string | undefined => {
       if (!ta) return undefined
-      // Identifier style: { type: 'Identifier', value: 'TFunction' } OR { name: 'TFunction' }
-      if (ta.typeName && (ta.typeName.type === 'Identifier')) return ta.typeName.value ?? ta.typeName.name
-      if (ta.typeName && ta.typeName.type === 'TsQualifiedName') {
-        // Qualified like Foo.TFunction -> try right side
-        const right = (ta.typeName.right ?? ta.typeName)
-        return right?.value ?? right?.name
+      if (ta.typeName?.type === 'Identifier') return ta.typeName.name
+      if (ta.typeName?.type === 'TSQualifiedName') {
+        const right = ta.typeName.right ?? ta.typeName
+        return right?.name
       }
-      if (ta.typeName && typeof ta.typeName === 'string') return ta.typeName
-      if (ta.type === 'Identifier') return ta.value ?? ta.name
-      if (ta.id) return ta.id?.value ?? ta.id?.name ?? ta.id
+      if (ta.type === 'Identifier') return ta.name
+      if (ta.id) return ta.id?.name ?? ta.id
       return undefined
     }
 
@@ -727,39 +682,34 @@ export class ASTVisitors {
       // use the first member, mirroring i18next's type-level behaviour (first ns wins).
       // Named aliases (`TFunction<Namespace>`) are deliberately NOT resolved: an
       // app-wide `Namespace` union would otherwise "win" with an arbitrary first entry.
-      if (node.type === 'TsUnionType') return extractStringLiteralValue(node.types?.[0])
-      if (node.type === 'TsTypeReference' && node.typeName?.type === 'Identifier') {
-        return extractStringLiteralValue(typeParamConstraints[node.typeName.value])
+      if (node.type === 'TSUnionType') return extractStringLiteralValue(node.types?.[0])
+      if (node.type === 'TSTypeReference' && node.typeName?.type === 'Identifier') {
+        return extractStringLiteralValue(typeParamConstraints[node.typeName.name])
       }
-      // Handle: typeof SomeConst  → TsTypeQuery { exprName: { value: 'SomeConst' } }
-      if (node?.type === 'TsTypeQuery') {
-        const name = node.exprName?.value ?? node.exprName?.name
+      // Handle: typeof SomeConst  → TSTypeQuery { exprName: { name: 'SomeConst' } }
+      if (node.type === 'TSTypeQuery') {
+        const name = node.exprName?.name
         if (name) return this.scopeManager.resolveSimpleStringIdentifier(name)
       }
-      // shapes: TsLiteralType -> { literal: { type: 'StringLiteral', value: 'x' } }
-      if (node.type === 'TsLiteralType' && node.literal) return node.literal.value ?? node.literal.raw
-      if (node.type === 'StringLiteral' || node.type === 'Str' || node.type === 'Literal') return node.value ?? node.raw ?? node.value
-      if (node.literal && (node.literal.type === 'StringLiteral' || node.literal.type === 'Str')) return node.literal.value
-      // some SWC builds put the string directly on .value
-      if (typeof node.value === 'string') return node.value
-      // handle wrapped parameter like { params: [ ... ] } where a literal might be one level deeper
+      // shapes: TSLiteralType -> { literal: { type: 'Literal', value: 'x' } }
+      if (node.type === 'TSLiteralType' && node.literal) {
+        return typeof node.literal.value === 'string' ? node.literal.value : undefined
+      }
+      if (node.type === 'Literal' && typeof node.value === 'string') return node.value
       if (node.params && Array.isArray(node.params) && node.params[0]) return extractStringLiteralValue(node.params[0])
-      if (node.typeArguments && Array.isArray(node.typeArguments) && node.typeArguments[0]) return extractStringLiteralValue(node.typeArguments[0])
-      if (node.typeParameters && Array.isArray(node.typeParameters) && node.typeParameters[0]) return extractStringLiteralValue(node.typeParameters[0])
-      if (node.typeParams && Array.isArray(node.typeParams) && node.typeParams[0]) return extractStringLiteralValue(node.typeParams[0])
       return undefined
     }
 
     // `ReturnType<typeof useTranslation<'ns', 'kp'>>['t']` is `TFunction<'ns', 'kp'>` spelled indirectly.
-    if (typeAnn?.type === 'TsIndexedAccessType' && extractStringLiteralValue(typeAnn.indexType) === 't') {
+    if (typeAnn?.type === 'TSIndexedAccessType' && extractStringLiteralValue(typeAnn.indexType) === 't') {
       const obj = typeAnn.objectType
-      const query = obj?.type === 'TsTypeReference' && extractTypeName(obj) === 'ReturnType'
-        ? (obj.typeParams?.params?.[0] ?? obj.typeArguments?.params?.[0])
+      const query = obj?.type === 'TSTypeReference' && extractTypeName(obj) === 'ReturnType'
+        ? obj.typeArguments?.params?.[0]
         : undefined
-      const hookName = query?.type === 'TsTypeQuery' ? (query.exprName?.value ?? query.exprName?.name) : undefined
+      const hookName = query?.type === 'TSTypeQuery' ? query.exprName?.name : undefined
       const hookNames = this.config.extract.useTranslationNames || ['useTranslation', 'getT', 'useT']
       if (hookName && hookNames.some(h => (typeof h === 'string' ? h : h.name) === hookName)) {
-        const params = query.typeArguments?.params ?? query.typeArgs?.params ?? []
+        const params = query.typeArguments?.params ?? []
         const ns = extractStringLiteralValue(params[0])
         const kp = extractStringLiteralValue(params[1])
         if (ns || kp) this.scopeManager.setVarInScope(paramKey, { defaultNs: ns, keyPrefix: kp })
@@ -767,45 +717,15 @@ export class ASTVisitors {
       return
     }
 
-    // Detect TsTypeReference like: TFunction<"my-custom-namespace">
-    if (typeAnn && (typeAnn.type === 'TsTypeReference' || typeAnn.type === 'TsTypeRef' || typeAnn.type === 'TsTypeReference')) {
+    // Detect TSTypeReference like: TFunction<"my-custom-namespace">
+    if (typeAnn && typeAnn.type === 'TSTypeReference') {
       const finalTypeName = extractTypeName(typeAnn)
       if (finalTypeName === 'TFunction') {
-        // support multiple AST shapes for type parameters:
-        // - typeAnn.typeParameters?.params?.[0]
-        // - typeAnn.typeArguments?.params?.[0]
-        // - typeAnn.typeParams?.[0] / typeAnn.params?.[0]
-        const candidates = [
-          typeAnn.typeParameters?.params?.[0],
-          typeAnn.typeParameters?.[0],
-          typeAnn.typeArguments?.params?.[0],
-          typeAnn.typeArguments?.[0],
-          typeAnn.typeParams?.params?.[0],
-          typeAnn.typeParams?.[0],
-          typeAnn.params?.[0],
-          typeAnn.args?.[0],
-          typeAnn.typeParameters, // fallback if it's directly the literal
-          typeAnn.typeArguments,
-          typeAnn.typeParams,
-        ]
-        let tp: any | undefined
-        for (const c of candidates) {
-          if (c) { tp = c; break }
-        }
-        const ns = extractStringLiteralValue(tp)
-
-        // Extract the second type parameter for KPrefix
-        // We need to find the second element from the same type parameter list
-        const typeParams =
-          typeAnn.typeParameters?.params ??
-          typeAnn.typeArguments?.params ??
-          typeAnn.typeParams?.params ??
-          undefined
-
-        let kpFromType: string | undefined
-        if (typeParams && typeParams.length >= 2) {
-          kpFromType = extractStringLiteralValue(typeParams[1])
-        }
+        const typeParams = typeAnn.typeArguments?.params
+        const ns = extractStringLiteralValue(typeParams?.[0])
+        const kpFromType = typeParams && typeParams.length >= 2
+          ? extractStringLiteralValue(typeParams[1])
+          : undefined
 
         if (ns || kpFromType) {
           this.scopeManager.setVarInScope(paramKey, {
@@ -830,18 +750,20 @@ export class ASTVisitors {
   private getObjectTypeMembers (tsType: any): Array<{ name: string; typeNode: any }> {
     if (!tsType) return []
     // `A & { t: TFunction<'ns'> }` / `(A)` → union of the constituents' members
-    if (tsType.type === 'TsIntersectionType') return (tsType.types ?? []).flatMap((t: any) => this.getObjectTypeMembers(t))
-    if (tsType.type === 'TsParenthesizedType') return this.getObjectTypeMembers(tsType.typeAnnotation)
+    if (tsType.type === 'TSIntersectionType') return (tsType.types ?? []).flatMap((t: any) => this.getObjectTypeMembers(t))
+    if (tsType.type === 'TSParenthesizedType') return this.getObjectTypeMembers(tsType.typeAnnotation)
     let members: any[] | undefined
-    if (tsType.type === 'TsTypeLiteral') members = tsType.members
-    else if (tsType.type === 'TsTypeReference' && this.expressionResolver.typeRefName(tsType)) {
+    if (tsType.type === 'TSTypeLiteral') members = tsType.members
+    else if (tsType.type === 'TSTypeReference' && this.expressionResolver.typeRefName(tsType)) {
       members = this.expressionResolver.getObjectTypeMembersRaw(this.expressionResolver.typeRefName(tsType)!)
     }
     if (!Array.isArray(members)) return []
     const out: Array<{ name: string; typeNode: any }> = []
     for (const m of members) {
-      if (m?.type !== 'TsPropertySignature') continue
-      const name = m.key?.type === 'Identifier' || m.key?.type === 'StringLiteral' ? m.key.value : undefined
+      if (m?.type !== 'TSPropertySignature') continue
+      const name = m.key?.type === 'Identifier'
+        ? m.key.name
+        : (m.key?.type === 'Literal' && typeof m.key.value === 'string' ? m.key.value : undefined)
       if (name) out.push({ name, typeNode: m.typeAnnotation?.typeAnnotation ?? m.typeAnnotation })
     }
     return out
@@ -862,7 +784,7 @@ export class ASTVisitors {
       if (callee?.type !== 'MemberExpression') return undefined
       const prop = callee.property
       if (prop?.type !== 'Identifier') return undefined
-      const elementParamIndex = ITERATION_METHODS[prop.value as keyof typeof ITERATION_METHODS]
+      const elementParamIndex = ITERATION_METHODS[prop.name as keyof typeof ITERATION_METHODS]
       if (elementParamIndex === undefined) return undefined
 
       const obj = callee.object
@@ -880,17 +802,17 @@ export class ASTVisitors {
         if (
           innerCallee?.type === 'MemberExpression' &&
           innerCallee.object?.type === 'Identifier' &&
-          innerCallee.object.value === 'Object' &&
+          innerCallee.object.name === 'Object' &&
           innerCallee.property?.type === 'Identifier' &&
-          (innerCallee.property.value === 'keys' || innerCallee.property.value === 'values')
+          (innerCallee.property.name === 'keys' || innerCallee.property.name === 'values')
         ) {
-          const isKeys = innerCallee.property.value === 'keys'
+          const isKeys = innerCallee.property.name === 'keys'
           // The single argument to Object.keys/values must be a known identifier
-          const mapArg = this.expressionResolver.unwrapNamespace(obj.arguments?.[0]?.expression)
+          const mapArg = this.expressionResolver.unwrapNamespace(obj.arguments?.[0])
           if (mapArg?.type === 'Identifier') {
             const values = isKeys
-              ? this.expressionResolver.getObjectKeys(mapArg.value)
-              : Object.values(this.expressionResolver.getObjectMap(mapArg.value) ?? {})
+              ? this.expressionResolver.getObjectKeys(mapArg.name)
+              : Object.values(this.expressionResolver.getObjectMap(mapArg.name) ?? {})
             if (values?.length) {
               return this.extractCallbackParam(node, values, elementParamIndex)
             }
@@ -923,14 +845,14 @@ export class ASTVisitors {
       if (pat?.type === 'Identifier') {
         const values = this.expressionResolver.arrayValuesOf(source)
         if (values?.length) {
-          this.expressionResolver.setTemporaryVariable(pat.value, values)
-          return () => this.expressionResolver.deleteTemporaryVariable(pat.value)
+          this.expressionResolver.setTemporaryVariable(pat.name, values)
+          return () => this.expressionResolver.deleteTemporaryVariable(pat.name)
         }
         // `for (const item of items)` so `item.unit` resolves
         const members = this.expressionResolver.arrayMembersOf(source)
         if (members) {
-          this.expressionResolver.setTemporaryObjectVariable(pat.value, members)
-          return () => this.expressionResolver.deleteTemporaryObjectVariable(pat.value)
+          this.expressionResolver.setTemporaryObjectVariable(pat.name, members)
+          return () => this.expressionResolver.deleteTemporaryObjectVariable(pat.name)
         }
         return undefined
       }
@@ -960,25 +882,23 @@ export class ASTVisitors {
       if (callee?.type !== 'MemberExpression') return undefined
       const prop = callee.property
       if (prop?.type !== 'Identifier') return undefined
-      const elementParamIndex = ITERATION_METHODS[prop.value as keyof typeof ITERATION_METHODS]
+      const elementParamIndex = ITERATION_METHODS[prop.name as keyof typeof ITERATION_METHODS]
       if (elementParamIndex === undefined) return undefined
       const members = this.expressionResolver.arrayMembersOf(callee.object)
       if (!members) return undefined
 
-      const callbackArg = node.arguments?.[0]?.expression
-      const params: any[] = callbackArg?.params ?? callbackArg?.parameters ?? []
+      const callbackArg = node.arguments?.[0]
+      const params: any[] = callbackArg?.params ?? []
       const firstParam = params[elementParamIndex]
       if (!firstParam) return undefined
 
-      const pat = firstParam.pat ?? firstParam.pattern ?? firstParam
-
       // Destructured element: `({ size }) => …` / `({ size: s }) => …`
-      if (pat.type === 'ObjectPattern') return this.expressionResolver.bindPattern(pat, members)
+      if (firstParam.type === 'ObjectPattern') return this.expressionResolver.bindPattern(firstParam, members)
 
       // Whole element: `item => …` so `item.size` resolves
-      if (pat.type === 'Identifier') {
-        this.expressionResolver.setTemporaryObjectVariable(pat.value, members)
-        return () => this.expressionResolver.deleteTemporaryObjectVariable(pat.value)
+      if (firstParam.type === 'Identifier') {
+        this.expressionResolver.setTemporaryObjectVariable(firstParam.name, members)
+        return () => this.expressionResolver.deleteTemporaryObjectVariable(firstParam.name)
       }
 
       return undefined
@@ -993,24 +913,22 @@ export class ASTVisitors {
    * the element parameter (0 for map/forEach/…, 1 for reduce's `(acc, el)`).
    */
   private extractCallbackParam (node: any, values: string[], paramIndex = 0): { paramName: string; values: string[] } | undefined {
-    const callbackArg = node.arguments?.[0]?.expression
+    const callbackArg = node.arguments?.[0]
     if (!callbackArg) return undefined
 
-    const params: any[] = callbackArg.params ?? callbackArg.parameters ?? []
+    const params: any[] = callbackArg.params ?? []
     const firstParam = params[paramIndex]
     if (!firstParam) return undefined
 
     const ident: any =
       firstParam.type === 'Identifier'
         ? firstParam
-        : firstParam.type === 'Param' && firstParam.pat?.type === 'Identifier'
-          ? firstParam.pat
-          : firstParam.type === 'AssignmentPattern' && firstParam.left?.type === 'Identifier'
-            ? firstParam.left
-            : null
+        : firstParam.type === 'AssignmentPattern' && firstParam.left?.type === 'Identifier'
+          ? firstParam.left
+          : null
 
     if (!ident) return undefined
-    return { paramName: ident.value, values }
+    return { paramName: ident.name, values }
   }
 
   /**

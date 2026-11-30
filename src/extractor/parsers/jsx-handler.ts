@@ -1,4 +1,4 @@
-import type { Expression, JSXElement, JSXElementChild, ModuleItem, ObjectExpression } from '@swc/core'
+import type { Expression, JSXElement, JSXChild, Statement, ObjectExpression } from '@swc-next/core'
 import type { PluginContext, I18nextToolkitConfig, ExtractedKey, ScopeInfo } from '../../types.js'
 import { ExpressionResolver } from './expression-resolver.js'
 import { safePluralRules } from '../../utils/plural-rules.js'
@@ -46,33 +46,32 @@ export class JSXHandler {
    * (`Trans`, `Plural`, `Select`, `SelectOrdinal`) and `IcuTrans` / `IcuTransWithoutContext` under,
    * so `import { IcuTrans as T }` and `import { Trans } from 'react-i18next/icu.macro'` are recognized.
    */
-  setReactI18nextImports (body: ModuleItem[]): void {
+  setReactI18nextImports (body: Statement[]): void {
     this.icuMacroComponents = new Map()
     this.icuTransNames = new Set(ICU_TRANS_EXPORTS)
     for (const item of body) {
       if (item.type !== 'ImportDeclaration') continue
-      const isMacro = /^react-i18next\/icu\.macro(\.js)?$/.test(item.source.value)
-      if (!isMacro && !/^react-i18next(\/|$)/.test(item.source.value)) continue
+      const sourceVal = String(item.source.value)
+      const isMacro = /^react-i18next\/icu\.macro(\.js)?$/.test(sourceVal)
+      if (!isMacro && !/^react-i18next(\/|$)/.test(sourceVal)) continue
       for (const specifier of item.specifiers) {
         if (specifier.type !== 'ImportSpecifier') continue
-        const imported = specifier.imported?.value ?? specifier.local.value
+        const imported = specifier.imported.type === 'Identifier' ? specifier.imported.name : String(specifier.imported.value)
         if (isMacro && (imported === 'Trans' || imported === 'Plural' || imported === 'Select' || imported === 'SelectOrdinal')) {
-          this.icuMacroComponents.set(specifier.local.value, imported)
+          this.icuMacroComponents.set(specifier.local.name, imported)
         } else if (!isMacro && ICU_TRANS_EXPORTS.includes(imported)) {
-          this.icuTransNames.add(specifier.local.value)
+          this.icuTransNames.add(specifier.local.name)
         }
       }
     }
   }
 
   /**
-   * Computes line and column from a node's normalised span.
-   * SWC spans are normalised to file-relative offsets after parsing,
-   * so we can use them directly.
+   * Computes line and column from a node's start offset.
    */
   private getLocationFromNode (node: any): { line: number, column: number } | undefined {
-    if (!node?.span || typeof node.span.start !== 'number') return undefined
-    return lineColumnFromOffset(this.getCurrentCode(), node.span.start)
+    if (!node || typeof node.start !== 'number') return undefined
+    return lineColumnFromOffset(this.getCurrentCode(), node.start)
   }
 
   /**
@@ -102,39 +101,40 @@ export class JSXHandler {
       (this.pluginContext as any)?.logger?.error?.bind((this.pluginContext as any).logger) ??
       console.error.bind(console)
 
-    const check = (expr: Expression | undefined, span: { start: number }): void => {
+    const check = (expr: Expression | undefined, containerStart: number): void => {
       const inner = this.unwrapExpression(expr)
       if (!inner) return
       switch (inner.type) {
         // The shapes swcExpressionToReactNode serialises faithfully.
-        case 'StringLiteral':
+        case 'Literal':
+          if (typeof inner.value === 'string') return
+          break
         case 'ObjectExpression':
           return
         case 'TemplateLiteral':
           if (isSimpleTemplateLiteral(inner)) return
           break
         case 'ConditionalExpression':
-          check(inner.consequent, span)
-          check(inner.alternate, span)
+          check(inner.consequent, containerStart)
+          check(inner.alternate, containerStart)
           return
       }
-      const { span: s } = inner as any // ponytail: JSXMemberExpression lacks span in the SWC union; real children always have one
-      const text = code.slice(s.start, s.end)
+      const text = code.slice(inner.start, inner.end)
       const isIdentifier = inner.type === 'Identifier'
       const produced = isIdentifier ? `"{{${text}}}"` : 'an empty "<1></1>" placeholder'
-      const name = inner.type === 'MemberExpression' && inner.property.type === 'Identifier' ? inner.property.value : 'value'
+      const name = inner.type === 'MemberExpression' && !inner.computed && inner.property.type === 'Identifier' ? inner.property.name : 'value'
       const suggestion = isIdentifier ? `{{${text}}}` : `{{${name}: ${text}}}`
-      const loc = lineColumnFromOffset(code, span.start)
+      const loc = lineColumnFromOffset(code, containerStart)
       const where = loc
         ? `${this.getCurrentFile()}:${loc.line}:${loc.column}`
         : this.getCurrentFile()
       emit(`Error: <${elementName}> child {${text}} at ${where} won't match at runtime: react-i18next inlines the value, but extraction produces ${produced}. Use ${suggestion} (double braces) for interpolation.`)
     }
 
-    const visit = (children: JSXElementChild[]): void => {
+    const visit = (children: JSXChild[]): void => {
       for (const child of children) {
         if (child.type === 'JSXExpressionContainer') {
-          if (child.expression.type !== 'JSXEmptyExpression') check(child.expression, child.span)
+          if (child.expression.type !== 'JSXEmptyExpression') check(child.expression, child.start)
         } else if (child.type === 'JSXElement' || child.type === 'JSXFragment') {
           visit(child.children)
         }
@@ -149,10 +149,10 @@ export class JSXHandler {
    */
   private unwrapExpression (expr: Expression | undefined): Expression | undefined {
     if (!expr) return expr
-    if (expr.type === 'TsAsExpression' || expr.type === 'TsSatisfiesExpression') {
+    if (expr.type === 'TSAsExpression' || expr.type === 'TSSatisfiesExpression') {
       return this.unwrapExpression(expr.expression as Expression)
     }
-    if (expr.type === 'ParenthesisExpression') {
+    if (expr.type === 'ParenthesizedExpression') {
       return this.unwrapExpression(expr.expression as Expression)
     }
     return expr
@@ -172,7 +172,7 @@ export class JSXHandler {
     const elementName = this.getElementName(node)
     const macroComponent = elementName ? this.icuMacroComponents.get(elementName) : undefined
     if (macroComponent && macroComponent !== 'Trans') {
-      for (const attr of node.opening.attributes ?? []) {
+      for (const attr of node.openingElement.attributes ?? []) {
         if (attr.type === 'JSXAttribute' && attr.value?.type === 'JSXExpressionContainer') this.consumedByMacro.add(attr.value.expression)
       }
     }
@@ -244,11 +244,11 @@ export class JSXHandler {
         // If ns is not explicitly set on the component, try to find it from the key
         // or the `t` prop
         if (!extractedAttributes.ns) {
-          const tProp = node.opening.attributes?.find(
+          const tProp = node.openingElement.attributes?.find(
             attr =>
               attr.type === 'JSXAttribute' &&
-              attr.name.type === 'Identifier' &&
-              attr.name.value === 't'
+              attr.name.type === 'JSXIdentifier' &&
+              attr.name.name === 't'
           )
 
           // Check if the prop value is an identifier (e.g., t={t})
@@ -256,7 +256,7 @@ export class JSXHandler {
             tProp?.type === 'JSXAttribute' &&
             tProp.value?.type === 'JSXExpressionContainer' &&
             tProp.value.expression.type === 'Identifier'
-              ? getScopeInfo(tProp.value.expression.value)
+              ? getScopeInfo(tProp.value.expression.name)
               : undefined
 
           // Trans leaves a selector key to the `t` prop, which routes it into the
@@ -363,7 +363,7 @@ export class JSXHandler {
 
             if (contextValues.length > 0) {
               // For static context (string literal), only add context variants
-              if (contextExpression.type === 'StringLiteral') {
+              if (contextExpression.type === 'Literal' && typeof contextExpression.value === 'string') {
                 for (const context of contextValues) {
                   for (const extractedKey of extractedKeys) {
                     const contextKey = `${extractedKey.key}${contextSeparator}${context}`
@@ -423,11 +423,11 @@ export class JSXHandler {
           } else {
             // Original plural handling logic when plurals are enabled
             // Find isOrdinal prop on the <Trans> component
-            const ordinalAttr = node.opening.attributes?.find(
+            const ordinalAttr = node.openingElement.attributes?.find(
               (attr) =>
                 attr.type === 'JSXAttribute' &&
-                attr.name.type === 'Identifier' &&
-                attr.name.value === 'ordinal'
+                attr.name.type === 'JSXIdentifier' &&
+                attr.name.name === 'ordinal'
             )
             const isOrdinal = !!ordinalAttr
 
@@ -474,7 +474,7 @@ export class JSXHandler {
               }
             }
             // Only add the base key as a fallback if the context is dynamic (i.e., not a simple string).
-            if (contextExpression.type !== 'StringLiteral') {
+            if (!(contextExpression.type === 'Literal' && typeof contextExpression.value === 'string')) {
               extractedKeys.forEach(extractedKey => {
                 this.pluginContext.addKey({
                   key: extractedKey.key,
@@ -522,11 +522,11 @@ export class JSXHandler {
           } else {
             // Original plural handling logic when plurals are enabled
             // Find isOrdinal prop on the <Trans> component
-            const ordinalAttr = node.opening.attributes?.find(
+            const ordinalAttr = node.openingElement.attributes?.find(
               (attr) =>
                 attr.type === 'JSXAttribute' &&
-                attr.name.type === 'Identifier' &&
-                attr.name.value === 'ordinal'
+                attr.name.type === 'JSXIdentifier' &&
+                attr.name.name === 'ordinal'
             )
             const isOrdinal = !!ordinalAttr
 
@@ -708,16 +708,16 @@ export class JSXHandler {
    * @returns Element name or undefined if not extractable
    */
   private getElementName (node: JSXElement): string | undefined {
-    if (node.opening.name.type === 'Identifier') {
-      return node.opening.name.value
-    } else if (node.opening.name.type === 'JSXMemberExpression') {
-      let curr: any = node.opening.name
+    if (node.openingElement.name.type === 'JSXIdentifier') {
+      return node.openingElement.name.name
+    } else if (node.openingElement.name.type === 'JSXMemberExpression') {
+      let curr: any = node.openingElement.name
       const names: string[] = []
       while (curr.type === 'JSXMemberExpression') {
-        if (curr.property.type === 'Identifier') names.unshift(curr.property.value)
+        if (curr.property.type === 'JSXIdentifier') names.unshift(curr.property.name)
         curr = curr.object
       }
-      if (curr.type === 'Identifier') names.unshift(curr.value)
+      if (curr.type === 'JSXIdentifier') names.unshift(curr.name)
       return names.join('.')
     }
     return undefined

@@ -81,10 +81,10 @@ export function resolveElementAttributes (
  * after `import { Select as S }` is `Select.Option`. Null for `<svg:rect>`-style names.
  */
 export function jsxElementName (name: any, aliases: ReadonlyMap<string, string>): string | null {
-  if (name?.type === 'Identifier') return aliases.get(name.value) ?? name.value
+  if (name?.type === 'JSXIdentifier') return aliases.get(name.name) ?? name.name
   if (name?.type === 'JSXMemberExpression') {
     const object = jsxElementName(name.object, aliases)
-    return object && name.property?.value ? `${object}.${name.property.value}` : null
+    return object && name.property?.name ? `${object}.${name.property.name}` : null
   }
   return null
 }
@@ -96,8 +96,9 @@ export function importAliases (ast: any): Map<string, string> {
     if (item.type !== 'ImportDeclaration') continue
     for (const spec of item.specifiers ?? []) {
       // `import { default as Button }` names the component after its local name
-      if (spec.type === 'ImportSpecifier' && spec.imported?.value && spec.imported.value !== 'default') {
-        aliases.set(spec.local.value, spec.imported.value)
+      const importedName = spec.imported?.type === 'Identifier' ? spec.imported.name : spec.imported?.value
+      if (spec.type === 'ImportSpecifier' && importedName && importedName !== 'default' && importedName !== spec.local?.name) {
+        aliases.set(spec.local.name, importedName)
       }
     }
   }
@@ -209,3 +210,46 @@ export const acceptedTags: readonly string[] = [
 export const acceptedTagSet: ReadonlySet<string> = new Set(
   acceptedTags.map(s => s.toLowerCase())
 )
+
+const JSX_HTML_ENTITY_RE = /&(?:#\d+|#x[\da-f]+|[a-z][a-z\d]*);/gi
+
+const JSX_NAMED_ENTITIES: Record<string, string> = {
+  amp: '&',
+  lt: '<',
+  gt: '>',
+  quot: '"',
+  apos: "'",
+  nbsp: '\u00a0',
+  ndash: '–',
+  mdash: '—',
+  hellip: '…',
+  lsquo: '‘',
+  rsquo: '’',
+  ldquo: '“',
+  rdquo: '”',
+  laquo: '«',
+  raquo: '»',
+  middot: '·',
+  bull: '•',
+  times: '×',
+  copy: '©',
+  reg: '®',
+  trade: '™',
+  euro: '€',
+  deg: '°'
+}
+
+/**
+ * Decodes HTML character references in JSXText nodes (matching SWC/Babel's JSXText.value decoding).
+ */
+export function decodeJsxHtmlEntities (text: string): string {
+  if (!text.includes('&')) return text
+  return text.replace(JSX_HTML_ENTITY_RE, (entity) => {
+    const body = entity.slice(1, -1)
+    if (body[0] === '#') {
+      const code = body[1] === 'x' || body[1] === 'X' ? parseInt(body.slice(2), 16) : parseInt(body.slice(1), 10)
+      return Number.isFinite(code) && code <= 0x10FFFF ? String.fromCodePoint(code) : entity
+    }
+    return JSX_NAMED_ENTITIES[body] ?? JSX_NAMED_ENTITIES[body.toLowerCase()] ?? entity
+  })
+}

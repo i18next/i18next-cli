@@ -1,7 +1,6 @@
 import { createSpinnerLike } from '../../utils/wrap-ora.js'
 import { styleText } from 'node:util'
-import { parse } from '@swc/core'
-import type { Module } from '@swc/types'
+import type { Program } from '@swc-next/core'
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises'
 import { dirname, extname } from 'node:path'
 import type { Logger, I18nextToolkitConfig, Plugin, PluginContext, TranslationResult } from '../../types.js'
@@ -10,7 +9,7 @@ import { getTranslations } from './translation-manager.js'
 import { validateExtractorConfig, ExtractorError } from '../../utils/validation.js'
 import { ConflictError } from '../plugin-manager.js'
 import { extractKeysFromComments } from '../parsers/comment-parser.js'
-import { normalizeSpansToCharIndices, blankTextTokens } from '../parsers/ast-utils.js'
+import { blankTextTokens, parseCodeSync } from '../parsers/ast-utils.js'
 import { ASTVisitors } from './ast-visitors.js'
 import { ConsoleLogger } from '../../utils/logger.js'
 import { serializeTranslationFile, loadRawJson5Content, inferFormatFromPath } from '../../utils/file-utils.js'
@@ -298,40 +297,35 @@ export async function processFile (
     const isTSX = effectiveExt === '.tsx'
     const isJSX = effectiveExt === '.jsx'
 
-    let ast: Module
+    const lang = isTSX ? 'tsx' : isTypeScriptFile ? 'ts' : isJSX ? 'jsx' : 'js'
+
+    let ast: Program
     try {
-      ast = await parse(code, {
-        syntax: isTypeScriptFile ? 'typescript' : 'ecmascript',
-        tsx: isTSX,
-        jsx: isJSX,
-        decorators: true,
-        dynamicImport: true,
-        comments: true,
-      })
+      ast = parseCodeSync(code, {
+        lang,
+        sourceType: 'module',
+        comments: 'all',
+      }).program
     } catch (err) {
       // Fallback for .ts files with JSX (already present); JSX in a .js file is common enough to need no note
       if (effectiveExt === '.ts' && !isTSX) {
         try {
-          ast = await parse(code, {
-            syntax: 'typescript',
-            tsx: true,
-            decorators: true,
-            dynamicImport: true,
-            comments: true,
-          })
+          ast = parseCodeSync(code, {
+            lang: 'tsx',
+            sourceType: 'module',
+            comments: 'all',
+          }).program
         } catch (err2) {
           throw new ExtractorError('Failed to process file', file, err2 as Error)
         }
       // Fallback for .js and .mjs files with JSX
       } else if ((effectiveExt === '.js' || effectiveExt === '.mjs') && !isJSX) {
         try {
-          ast = await parse(code, {
-            syntax: 'ecmascript',
-            jsx: true,
-            decorators: true,
-            dynamicImport: true,
-            comments: true,
-          })
+          ast = parseCodeSync(code, {
+            lang: 'jsx',
+            sourceType: 'module',
+            comments: 'all',
+          }).program
         } catch (err2) {
           throw new ExtractorError('Failed to process file', file, err2 as Error)
         }
@@ -339,13 +333,11 @@ export async function processFile (
       // e.g. a generic arrow function `<T>(x: T) => x` from `<script lang="ts">`
       } else if (isTSX && !isNativeExt && wasTransformedByPlugin) {
         try {
-          ast = await parse(code, {
-            syntax: 'typescript',
-            tsx: false,
-            decorators: true,
-            dynamicImport: true,
-            comments: true,
-          })
+          ast = parseCodeSync(code, {
+            lang: 'ts',
+            sourceType: 'module',
+            comments: 'all',
+          }).program
           logger.info?.(`Parsed ${file} using TypeScript fallback`)
         } catch (err2) {
           throw new ExtractorError('Failed to process file', file, err2 as Error)
@@ -354,12 +346,6 @@ export async function processFile (
         throw new ExtractorError('Failed to process file', file, err as Error)
       }
     }
-
-    // Normalize SWC span offsets so every span is a file-relative (0-based)
-    // character index.  SWC accumulates byte offsets across successive parse()
-    // calls and Module.span.start points to the first token, NOT to byte 0 of
-    // the source.
-    normalizeSpansToCharIndices(ast, code)
 
     // "Wire up" the visitor's scope method to the context.
     // This avoids a circular dependency while giving plugins access to the scope.
@@ -444,26 +430,25 @@ export async function preScanFile (
     const isTSX = fileExt === '.tsx'
     const isJSX = fileExt === '.jsx'
 
-    let ast: Module
+    const lang = isTSX ? 'tsx' : isTypeScriptFile ? 'ts' : isJSX ? 'jsx' : 'js'
+
+    let ast: Program
     try {
-      ast = await parse(code, {
-        syntax: isTypeScriptFile ? 'typescript' : 'ecmascript',
-        tsx: isTSX,
-        jsx: isJSX,
-        decorators: true,
-        dynamicImport: true,
-        comments: true,
-      })
+      ast = parseCodeSync(code, {
+        lang,
+        sourceType: 'module',
+        comments: 'all',
+      }).program
     } catch (err) {
       if (fileExt === '.ts' && !isTSX) {
         try {
-          ast = await parse(code, { syntax: 'typescript', tsx: true, decorators: true, dynamicImport: true, comments: true })
+          ast = parseCodeSync(code, { lang: 'tsx', sourceType: 'module', comments: 'all' }).program
         } catch (err2) {
           throw new ExtractorError('Failed to pre-scan file', file, err2 as Error)
         }
       } else if ((fileExt === '.js' || fileExt === '.mjs') && !isJSX) {
         try {
-          ast = await parse(code, { syntax: 'ecmascript', jsx: true, decorators: true, dynamicImport: true, comments: true })
+          ast = parseCodeSync(code, { lang: 'jsx', sourceType: 'module', comments: 'all' }).program
         } catch (err2) {
           throw new ExtractorError('Failed to pre-scan file', file, err2 as Error)
         }
@@ -471,8 +456,6 @@ export async function preScanFile (
         throw new ExtractorError('Failed to pre-scan file', file, err as Error)
       }
     }
-
-    normalizeSpansToCharIndices(ast, code)
 
     astVisitors.setCurrentFile(file, code)
     astVisitors.preScanForConstants(ast)

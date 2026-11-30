@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
-import { parse } from '@swc/core'
+import { parseSync } from '@swc-next/core'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -54,11 +54,11 @@ describe('resolveElementAttributes', () => {
 })
 
 describe('jsxElementName', () => {
-  it('resolves import aliases, also at the root of a member expression', async () => {
-    const ast = await parse(
+  it('resolves import aliases, also at the root of a member expression', () => {
+    const ast = parseSync(
       "import { PageTitle as PT, Select as S, Chart } from './ui'\nimport { default as Def } from './def'\nconst a = <PT />; const b = <S.Option />; const c = <Chart />; const d = <Local />; const e = <Def />",
-      { syntax: 'typescript', tsx: true }
-    )
+      { lang: 'tsx' }
+    ).program
     const aliases = importAliases(ast)
     const names: Array<string | null> = []
     const walk = (node: any): void => {

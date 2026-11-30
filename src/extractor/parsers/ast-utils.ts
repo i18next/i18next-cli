@@ -1,4 +1,27 @@
-import type { Expression, Identifier, ObjectExpression, TemplateLiteral } from '@swc/core'
+import { parseSync, walk } from '@swc-next/core'
+import type { Expression, ObjectExpression, ObjectProperty, ParseApiOptions, ParseResult, TemplateLiteral } from '@swc-next/core'
+
+/**
+ * Wrapper around `@swc-next/core`'s `parseSync` that handles files starting with
+ * a UTF-8 BOM immediately followed by a hashbang (`\uFEFF#!...`). Replaces the
+ * hashbang line with spaces of the exact same UTF-16 length so all AST/comment
+ * offsets stay aligned with `code` without walking the AST.
+ */
+export function parseCodeSync (code: string, options?: ParseApiOptions): ParseResult {
+  if (code.startsWith('\uFEFF#!')) {
+    const lineEnd = code.search(/\r|\n|$/)
+    const sanitized = ' '.repeat(lineEnd) + code.slice(lineEnd)
+    const result = parseSync(sanitized, options)
+    result.program.hashbang = {
+      type: 'Hashbang',
+      value: code.slice(3, lineEnd),
+      start: 1,
+      end: lineEnd
+    }
+    return result
+  }
+  return parseSync(code, options)
+}
 
 /**
  * Returns the 0-based index of the first real token in the source code,
@@ -177,36 +200,37 @@ export function convertSpansToCharIndices (node: any, byteToChar: number[]): voi
  * offsets to char indices.
  */
 export function normalizeSpansToCharIndices (ast: any, code: string): void {
+  // @swc-next/core already produces 0-based UTF-16 character offsets (`start`/`end`).
+  if (!ast?.span || typeof ast.span.start !== 'number') return
   const firstTokenByteIdx = Buffer.byteLength(code.slice(0, findFirstTokenIndex(code)), 'utf8')
   normalizeASTSpans(ast, ast.span.start - firstTokenByteIdx)
   const byteToChar = buildByteToCharMap(code)
   if (byteToChar) convertSpansToCharIndices(ast, byteToChar)
 }
 
-/** The tokens whose text can hold `//` or `/*` without starting a comment. */
-const TEXT_TOKENS = new Set(['StringLiteral', 'TemplateElement', 'RegExpLiteral', 'JSXText'])
-
 /**
  * Returns `code` with the text of every string, template chunk, regex literal,
  * JSX text and the hashbang line blanked out (line breaks kept, so offsets and
  * lines stay the same). Every `//` and `/*` left in it starts a real comment.
- *
- * `ast` spans must already be normalised to character indices of `code`
- * (see {@link normalizeSpansToCharIndices}).
  */
 export function blankTextTokens (ast: any, code: string): string {
   const ranges: Array<[number, number]> = []
-  if (ast.interpreter != null) ranges.push([0, code.search(/\n|$/)])
-  const visit = (node: any): void => {
-    if (!node || typeof node !== 'object') return
-    if (Array.isArray(node)) return node.forEach(visit)
-    if (TEXT_TOKENS.has(node.type) && node.span) {
-      ranges.push([node.span.start, node.span.end])
-      return
+  if (ast.hashbang != null) ranges.push([0, code.search(/\n|$/)])
+  walk(ast, {
+    enter (node: any) {
+      if (
+        typeof node.start === 'number' &&
+        typeof node.end === 'number' &&
+        (
+          (node.type === 'Literal' && (typeof node.value === 'string' || 'regex' in node)) ||
+          node.type === 'TemplateElement' ||
+          node.type === 'JSXText'
+        )
+      ) {
+        ranges.push([node.start, node.end])
+      }
     }
-    for (const key in node) if (key !== 'span') visit(node[key])
-  }
-  visit(ast.body)
+  })
   ranges.sort((a, b) => a[0] - b[0])
   let out = ''
   let pos = 0
@@ -281,31 +305,22 @@ export function collectIgnoredLineRanges (ast: any, code: string): Set<number> {
   // start on the same line (e.g. a JSXElement and its JSXOpeningElement); taking
   // the largest end line picks the outermost element.
   const widestEndLineByStartLine = new Map<number, number>()
-  const visit = (node: any): void => {
-    if (!node || typeof node !== 'object') return
-    if (node.span && typeof node.span.start === 'number') {
-      const start = lineColumnFromOffset(code, node.span.start)
-      if (start && blockTargets.has(start.line)) {
-        const end = lineColumnFromOffset(code, node.span.end)
-        if (end) {
-          const prev = widestEndLineByStartLine.get(start.line)
-          if (prev === undefined || end.line > prev) {
-            widestEndLineByStartLine.set(start.line, end.line)
+  walk(ast, {
+    enter (node: any) {
+      if (typeof node.start === 'number' && typeof node.end === 'number') {
+        const start = lineColumnFromOffset(code, node.start)
+        if (start && blockTargets.has(start.line)) {
+          const end = lineColumnFromOffset(code, node.end)
+          if (end) {
+            const prev = widestEndLineByStartLine.get(start.line)
+            if (prev === undefined || end.line > prev) {
+              widestEndLineByStartLine.set(start.line, end.line)
+            }
           }
         }
       }
     }
-    for (const key of Object.keys(node)) {
-      if (key === 'span') continue
-      const child = node[key]
-      if (Array.isArray(child)) {
-        for (const item of child) visit(item)
-      } else if (child && typeof child === 'object') {
-        visit(child)
-      }
-    }
-  }
-  visit(ast)
+  })
 
   for (const target of blockTargets) {
     const endLine = widestEndLineByStartLine.get(target) ?? target
@@ -317,7 +332,7 @@ export function collectIgnoredLineRanges (ast: any, code: string): Set<number> {
 /**
  * Strips redundant parentheses from an expression (#295).
  *
- * SWC keeps them as `ParenthesisExpression` nodes, so any code that switches on
+ * SWC Next keeps them as `ParenthesizedExpression` nodes, so any code that switches on
  * an expression's type sees the wrapper instead of the literal/object inside.
  * These parens are easy to hit by accident: Prettier adds them around the
  * longer branch of a ternary that doesn't fit on one line.
@@ -327,35 +342,35 @@ export function collectIgnoredLineRanges (ast: any, code: string): Set<number> {
  */
 export function unwrapParens<T> (expr: T): T {
   let current: any = expr
-  while (current?.type === 'ParenthesisExpression') current = current.expression
+  while (current?.type === 'ParenthesizedExpression') current = current.expression
   return current
 }
 
 /**
- * Finds and returns the full property node (KeyValueProperty) for the given
+ * Finds and returns the full property node (Property) for the given
  * property name from an ObjectExpression.
  *
- * Matches both identifier keys (e.g., { ns: 'value' }) and string literal keys
- * (e.g., { 'ns': 'value' }).
+ * Matches identifier keys (e.g., { ns: 'value' }), string literal keys
+ * (e.g., { 'ns': 'value' }), and shorthand properties (e.g., { ns }).
  *
  * This helper returns the full property node rather than just its primitive
  * value so callers can inspect expression types (ConditionalExpression, etc.).
  *
  * @private
- * @param object - The SWC ObjectExpression to search
+ * @param object - The ObjectExpression to search
  * @param propName - The property name to locate
- * @returns The matching KeyValueProperty node if found, otherwise undefined.
+ * @returns The matching Property node if found, otherwise undefined.
  */
-export function getObjectProperty (object: ObjectExpression, propName: string) {
-  return (object.properties).filter(
-    (p) => p.type === 'KeyValueProperty')
-    .find(
-      (p) =>
-        (
-          (p.key?.type === 'Identifier' && p.key.value === propName) ||
-          (p.key?.type === 'StringLiteral' && p.key.value === propName)
-        )
-    )
+export function getObjectProperty (object: ObjectExpression, propName: string): ObjectProperty | undefined {
+  return object.properties.find(
+    (p): p is ObjectProperty =>
+      p.type === 'Property' &&
+      !p.computed &&
+      (
+        (p.key.type === 'Identifier' && p.key.name === propName) ||
+        (p.key.type === 'Literal' && p.key.value === propName)
+      )
+  )
 }
 
 /**
@@ -368,15 +383,13 @@ export function getObjectProperty (object: ObjectExpression, propName: string) {
  * value so callers can inspect expression types (ConditionalExpression, etc.).
  *
  * @private
- * @param object - The SWC ObjectExpression to search
+ * @param object - The ObjectExpression to search
  * @param propName - The property name to locate
  * @returns The matching value node if found, otherwise undefined.
  */
 export function getObjectPropValueExpression (object: ObjectExpression, propName: string): Expression | undefined {
-  return unwrapParens(getObjectProperty(object, propName)?.value ?? (object.properties).find(
-    // For shorthand properties like { ns }.
-    (p): p is Identifier => p.type === 'Identifier' && p.value === propName
-  ))
+  const prop = getObjectProperty(object, propName)
+  return prop ? unwrapParens(prop.value as Expression) : undefined
 }
 
 /**
@@ -388,8 +401,8 @@ export function getObjectPropValueExpression (object: ObjectExpression, propName
  */
 export function usesIntervalPostProcessor (options?: ObjectExpression): boolean {
   const postProcess = options && getObjectPropValueExpression(options, 'postProcess')
-  const postProcessors = postProcess?.type === 'ArrayExpression' ? postProcess.elements.map(e => e?.expression) : [postProcess]
-  return postProcessors.some(e => e?.type === 'StringLiteral' && e.value === 'interval')
+  const postProcessors = postProcess?.type === 'ArrayExpression' ? postProcess.elements : [postProcess]
+  return postProcessors.some(e => e?.type === 'Literal' && e.value === 'interval')
 }
 
 /**
@@ -401,7 +414,7 @@ export function usesIntervalPostProcessor (options?: ObjectExpression): boolean 
  * @private
  */
 export function isSimpleTemplateLiteral (literal: TemplateLiteral): boolean {
-  return literal.quasis.length === 1 && literal.expressions.length === 0 && literal.quasis[0].cooked != null
+  return literal.quasis.length === 1 && literal.expressions.length === 0 && literal.quasis[0].value.cooked != null
 }
 
 type IdentifierResolver = (name: string) => string | boolean | number | undefined
@@ -424,10 +437,12 @@ export function getObjectPropValue (object: ObjectExpression, propName: string, 
   // Shorthand `{ ns }` resolves like `{ ns: ns }`
   const val = getObjectPropValueExpression(object, propName)
   if (!val) return undefined
-  if (val.type === 'StringLiteral') return val.value
-  if (val.type === 'Identifier' && identifierResolver) return identifierResolver(val.value)
-  if (val.type === 'TemplateLiteral' && isSimpleTemplateLiteral(val)) return val.quasis[0].cooked
-  if (val.type === 'BooleanLiteral') return val.value
-  if (val.type === 'NumericLiteral') return val.value
+  if (val.type === 'Literal') {
+    if (typeof val.value === 'string' || typeof val.value === 'boolean' || typeof val.value === 'number') {
+      return val.value
+    }
+  }
+  if (val.type === 'Identifier' && identifierResolver) return identifierResolver(val.name)
+  if (val.type === 'TemplateLiteral' && isSimpleTemplateLiteral(val)) return val.quasis[0].value.cooked ?? ''
   return expressionResolver?.(val) ?? '' // Indicate presence for other types
 }

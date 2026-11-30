@@ -1,9 +1,8 @@
 import { readFile, writeFile, mkdir, access } from 'node:fs/promises'
 import { glob } from 'glob'
 import { extname, dirname, join, relative, resolve, isAbsolute } from 'node:path'
-import { parse } from '@swc/core'
-import type { Module } from '@swc/types'
-import type { StringLiteral } from '@swc/core'
+import { walk as walkAst } from '@swc-next/core'
+import type { Program, Literal } from '@swc-next/core'
 import { prompt } from '../../utils/prompt.js'
 import { styleText } from 'node:util'
 import type { AttributeRules, GetterProperty, ExtractedKey, Logger, I18nextToolkitConfig, InstrumenterOptions, CandidateString, FileInstrumentationResult, InstrumentationResults, ComponentBoundary, FileScanResult, ImportDeclarationSpan, LanguageChangeSite, MemoHookSpan, Plugin, PluralHelperImport } from '../../types.js'
@@ -13,7 +12,7 @@ import { generateKeyFromContent, createKeyRegistry } from './key-generator.js'
 import { createSpinnerLike } from '../../utils/wrap-ora.js'
 import { ConsoleLogger } from '../../utils/logger.js'
 import { ignoredAttributeSet, ignoredTags, importAliases, jsxElementName, resolveElementAttributes, translatableAttributeSet, translatablePropertySet } from '../../utils/jsx-attributes.js'
-import { normalizeSpansToCharIndices, collectIgnoredLineRanges } from '../../extractor/parsers/ast-utils.js'
+import { collectIgnoredLineRanges, parseCodeSync } from '../../extractor/parsers/ast-utils.js'
 import { getOutputPath, isWorkspaceRoot, readProjectDeps } from '../../utils/file-utils.js'
 import { findKeys } from '../../extractor/core/key-finder.js'
 import { matchesFunctionPattern } from '../../extractor/utils/function-matcher.js'
@@ -364,18 +363,16 @@ function keySourceOf (candidate: CandidateString): string {
 const NEXT_I18NEXT_IMPORT_RE = /\bfrom\s*['"]next-i18next(?:\/[\w/]+)?['"]|\brequire\(\s*['"]next-i18next(?:\/[\w/]+)?['"]\s*\)/
 
 /** A source file's AST: JSX read in `.js`, `.mjs` and `.ts` files too. */
-async function parseSource (content: string, file: string): Promise<Module> {
+async function parseSource (content: string, file: string): Promise<Program> {
   const fileExt = extname(file).toLowerCase()
   const isTypeScriptFile = ['.ts', '.tsx', '.mts', '.cts'].includes(fileExt)
-  const options = { decorators: true, dynamicImport: true, comments: true }
+  const lang = fileExt === '.tsx' ? 'tsx' : isTypeScriptFile ? 'ts' : fileExt === '.jsx' ? 'jsx' : 'js'
   try {
-    return isTypeScriptFile
-      ? await parse(content, { syntax: 'typescript', tsx: fileExt === '.tsx', ...options })
-      : await parse(content, { syntax: 'ecmascript', jsx: fileExt === '.jsx', ...options })
+    return parseCodeSync(content, { lang, sourceType: 'module', comments: 'all' }).program
   } catch (err) {
     // Fallback parsing for .ts with JSX, and for .js and .mjs files with JSX
-    if (fileExt === '.ts') return await parse(content, { syntax: 'typescript', tsx: true, ...options })
-    if (fileExt === '.js' || fileExt === '.mjs') return await parse(content, { syntax: 'ecmascript', jsx: true, ...options })
+    if (fileExt === '.ts') return parseCodeSync(content, { lang: 'tsx', sourceType: 'module', comments: 'all' }).program
+    if (fileExt === '.js' || fileExt === '.mjs') return parseCodeSync(content, { lang: 'jsx', sourceType: 'module', comments: 'all' }).program
     throw err
   }
 }
@@ -493,20 +490,13 @@ async function scanFileForCandidates (
   try {
     const ast = await parseSource(content, file)
 
-    // Normalize spans to file-relative char indices. SWC reports spans as UTF-8
-    // byte offsets, but JavaScript strings and MagicString use UTF-16 code-unit
-    // indices — without the conversion every emoji / accented char / CJK char
-    // shifts all subsequent offsets.
-    normalizeSpansToCharIndices(ast, content)
-    unwrapOptionalCallees(ast)
-
     imports = ast.body
       .filter((item: any) => item.type === 'ImportDeclaration')
       .map((item: any) => ({
         source: item.source.value,
-        start: item.span.start,
-        end: item.span.end,
-        locals: (item.specifiers ?? []).map((spec: any) => spec.local?.value).filter(Boolean)
+        start: item.start,
+        end: item.end,
+        locals: (item.specifiers ?? []).map((spec: any) => spec.local?.name).filter(Boolean)
       }))
     importsI18next = ast.body.some((item: any) =>
       /^(?:ImportDeclaration|ExportAllDeclaration|ExportNamedDeclaration)$/.test(item.type) && I18NEXT_MODULE_RE.test(item.source?.value ?? ''))
@@ -670,21 +660,21 @@ async function scanFileForCandidates (
 /** `export const metadata = { title: '…' }` (with or without a type) as the scope of a generateMetadata() to be. */
 function metadataExport (ast: any, content: string): ComponentBoundary | null {
   for (const item of ast.body ?? []) {
-    const decl = item.type === 'ExportDeclaration' ? item.declaration : null
+    const decl = item.type === 'ExportNamedDeclaration' ? item.declaration : null
     const [declarator] = decl?.type === 'VariableDeclaration' && decl.declarations?.length === 1 ? decl.declarations : []
-    if (declarator?.id?.value !== 'metadata' || declarator.init?.type !== 'ObjectExpression') continue
+    if (declarator?.id?.name !== 'metadata' || declarator.init?.type !== 'ObjectExpression') continue
     const annotation = declarator.id.typeAnnotation?.typeAnnotation
     return {
-      name: `metadata@${declarator.init.span.start}`,
-      bodyStart: declarator.init.span.start,
-      bodyEnd: declarator.init.span.end,
+      name: `metadata@${declarator.init.start}`,
+      bodyStart: declarator.init.start,
+      bodyEnd: declarator.init.end,
       hasUseTranslation: false,
       expressionBody: true,
       isAsync: true,
       metadataHead: {
-        start: decl.span.start,
-        end: declarator.init.span.start,
-        type: annotation?.span ? content.slice(annotation.span.start, annotation.span.end) : undefined
+        start: decl.start,
+        end: declarator.init.start,
+        type: typeof annotation?.start === 'number' ? content.slice(annotation.start, annotation.end) : undefined
       }
     }
   }
@@ -702,28 +692,24 @@ function isApiRoute (file: string): boolean {
  * of the file for such a directive at its top: they have no root params, so getT() there needs `{ lng }` passed in.
  */
 function serverDirectiveSpans (ast: any): Array<{ start: number, end: number }> {
-  const directive = (stmts: any[]) => stmts.some((st: any) => st.type === 'ExpressionStatement' &&
-    st.expression?.type === 'StringLiteral' && /^use (?:server|cache)\b/.test(st.expression.value))
+  const isStringStmt = (st: any) => st.type === 'ExpressionStatement' &&
+    st.expression?.type === 'Literal' && typeof st.expression.value === 'string'
+  const directive = (stmts: any[]) => stmts.some((st: any) => isStringStmt(st) && /^use (?:server|cache)\b/.test(st.expression.value))
   // the directive prologue: the string statements a body or module starts with
   const leading = (stmts: any[] = []) => {
-    const end = stmts.findIndex((st: any) => st.type !== 'ExpressionStatement' || st.expression?.type !== 'StringLiteral')
+    const end = stmts.findIndex((st: any) => !isStringStmt(st))
     return end < 0 ? stmts : stmts.slice(0, end)
   }
   if (directive(leading(ast.body))) return [{ start: 0, end: Infinity }]
   const spans: Array<{ start: number, end: number }> = []
-  const walk = (node: any): void => {
-    if (!node || typeof node !== 'object') return
-    if (FUNCTION_LIKE.has(node.type) && isBlockBody(node.body) && directive(leading(node.body.stmts))) {
-      spans.push({ start: node.body.span.start, end: node.body.span.end })
-      return
+  walkAst(ast, {
+    Function (node: any, ctx) {
+      if (isBlockBody(node.body) && directive(leading(node.body.body))) {
+        spans.push({ start: node.body.start, end: node.body.end })
+        ctx.skip()
+      }
     }
-    for (const key in node) {
-      const value = node[key]
-      if (Array.isArray(value)) value.forEach(walk)
-      else if (value && typeof value === 'object' && key !== 'span') walk(value)
-    }
-  }
-  walk(ast)
+  })
   return spans
 }
 
@@ -779,13 +765,7 @@ function dropForNextI18next (
 const FUNCTION_NODE_TYPES = new Set([
   'FunctionDeclaration',
   'FunctionExpression',
-  'ArrowFunctionExpression',
-  'ClassMethod',
-  'PrivateMethod',
-  'MethodProperty',
-  'GetterProperty',
-  'SetterProperty',
-  'Constructor'
+  'ArrowFunctionExpression'
 ])
 
 /** Array methods that call their callback at once: at module scope it runs when the module is imported. */
@@ -798,11 +778,13 @@ const PLAIN_TEXT_ELEMENTS = new Set(['option', 'title', 'textarea'])
 /** A value read again on every use without a change: a name, a property, a literal, a comparison of them. */
 function isPlainReference (node: any): boolean {
   switch (node?.type) {
-    case 'Identifier': case 'NumericLiteral': case 'StringLiteral': case 'BooleanLiteral': case 'NullLiteral': return true
-    case 'MemberExpression': return isPlainReference(node.object) && (node.property?.type !== 'Computed' || isPlainReference(node.property.expression))
-    case 'ParenthesisExpression': return isPlainReference(node.expression)
+    case 'Identifier': return true
+    case 'Literal': return typeof node.value === 'string' || typeof node.value === 'number' || typeof node.value === 'boolean' || node.value === null
+    case 'MemberExpression': return isPlainReference(node.object) && (!node.computed || isPlainReference(node.property))
+    case 'ParenthesizedExpression': return isPlainReference(node.expression)
     case 'UnaryExpression': return node.operator === '!' && isPlainReference(node.argument)
-    case 'BinaryExpression': return COMPARISON_OPERATORS.has(node.operator) || LOGICAL_OPERATORS.has(node.operator) || ['<', '>', '<=', '>='].includes(node.operator)
+    case 'LogicalExpression': return LOGICAL_OPERATORS.has(node.operator) && isPlainReference(node.left) && isPlainReference(node.right)
+    case 'BinaryExpression': return COMPARISON_OPERATORS.has(node.operator) || ['<', '>', '<=', '>='].includes(node.operator)
       ? isPlainReference(node.left) && isPlainReference(node.right)
       : false
     default: return false
@@ -816,21 +798,21 @@ function isPlainReference (node: any): boolean {
  */
 function isPureTextValue (node: any): boolean {
   switch (node?.type) {
-    case 'StringLiteral': return true
+    case 'Literal': return typeof node.value === 'string'
     case 'TemplateLiteral': return (node.expressions ?? []).every(isPlainReference)
     case 'JSXElement': case 'JSXFragment': return true
-    case 'ParenthesisExpression': return isPureTextValue(node.expression)
+    case 'ParenthesizedExpression': return isPureTextValue(node.expression)
     case 'ConditionalExpression': return isPlainReference(node.test) && isPureTextValue(node.consequent) && isPureTextValue(node.alternate)
-    case 'BinaryExpression': return LOGICAL_OPERATORS.has(node.operator) && (isPlainReference(node.left) || isPureTextValue(node.left)) && isPureTextValue(node.right)
+    case 'LogicalExpression': return LOGICAL_OPERATORS.has(node.operator) && (isPlainReference(node.left) || isPureTextValue(node.left)) && isPureTextValue(node.right)
     default: return false
   }
 }
 
 /** A callee as a function, through parentheses: `(() => …)()`. */
-const unparenthesized = (node: any): any => node?.type === 'ParenthesisExpression' ? unparenthesized(node.expression) : node
+const unparenthesized = (node: any): any => node?.type === 'ParenthesizedExpression' ? unparenthesized(node.expression) : node
 
 /** The variable at the root of a member chain: `PAGE` of `PAGE.meta.title`. */
-const rootName = (node: any): string | null => node?.type === 'Identifier' ? node.value : node?.type === 'MemberExpression' ? rootName(node.object) : null
+const rootName = (node: any): string | null => node?.type === 'Identifier' ? node.name : node?.type === 'MemberExpression' ? rootName(node.object) : null
 
 /**
  * The names a file changes the properties of (`PAGE.title = x`, `X.n++`, `delete X.a`, `Object.assign(X, …)`), in
@@ -838,21 +820,19 @@ const rootName = (node: any): string | null => node?.type === 'Identifier' ? nod
  */
 function mutatedNames (ast: any): Set<string> {
   const names = new Set<string>()
-  const walk = (node: any): void => {
-    if (!node || typeof node !== 'object') return
-    if (Array.isArray(node)) { node.forEach(walk); return }
-    const add = (target: any) => { if (target?.type === 'MemberExpression') { const name = rootName(target); if (name) names.add(name) } }
-    if (node.type === 'AssignmentExpression') add(node.left)
-    if (node.type === 'UpdateExpression') add(node.argument)
-    if (node.type === 'UnaryExpression' && node.operator === 'delete') add(node.argument)
-    if (node.type === 'CallExpression' && node.callee?.type === 'MemberExpression' && node.callee.object?.value === 'Object' &&
-      /^(?:assign|defineProperty|defineProperties)$/.test(node.callee.property?.value)) {
-      const name = rootName(node.arguments?.[0]?.expression)
-      if (name) names.add(name)
+  const add = (target: any) => { if (target?.type === 'MemberExpression') { const name = rootName(target); if (name) names.add(name) } }
+  walkAst(ast, {
+    AssignmentExpression (node: any) { add(node.left) },
+    UpdateExpression (node: any) { add(node.argument) },
+    UnaryExpression (node: any) { if (node.operator === 'delete') add(node.argument) },
+    CallExpression (node: any) {
+      if (node.callee?.type === 'MemberExpression' && node.callee.object?.name === 'Object' &&
+        /^(?:assign|defineProperty|defineProperties)$/.test(node.callee.property?.name)) {
+        const name = rootName(node.arguments?.[0])
+        if (name) names.add(name)
+      }
     }
-    for (const key in node) if (key !== 'span') walk(node[key])
-  }
-  walk(ast)
+  })
   return names
 }
 
@@ -882,20 +862,20 @@ function analyzeModuleScope (ast: any, content: string, readElsewhere: ReadonlyS
   const declared = new Map<string, any>()
   const called = new Set<string>()
   for (const item of ast.body ?? []) {
-    const node = item.type === 'ExportDeclaration' ? item.declaration : item
-    if ((node?.type === 'FunctionDeclaration' || node?.type === 'ClassDeclaration') && node.identifier?.value) declared.set(node.identifier.value, node)
+    const node = item.type === 'ExportNamedDeclaration' ? item.declaration : item
+    if ((node?.type === 'FunctionDeclaration' || node?.type === 'ClassDeclaration') && node.id?.name) declared.set(node.id.name, node)
     if (node?.type === 'VariableDeclaration') {
-      for (const d of node.declarations ?? []) if (d.id?.type === 'Identifier' && FUNCTION_NODE_TYPES.has(d.init?.type)) declared.set(d.id.value, d.init)
+      for (const d of node.declarations ?? []) if (d.id?.type === 'Identifier' && FUNCTION_NODE_TYPES.has(d.init?.type)) declared.set(d.id.name, d.init)
     }
   }
   const walk = (node: any, inCallArgs: boolean, owner: string | null): void => {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) { node.forEach(n => walk(n, inCallArgs, owner)); return }
     const type = node.type
-    if (typeof type === 'string' && type.startsWith('Ts') && !['TsAsExpression', 'TsSatisfiesExpression', 'TsNonNullExpression', 'TsConstAssertion'].includes(type)) return
+    if (typeof type === 'string' && type.startsWith('TS') && !['TSAsExpression', 'TSSatisfiesExpression', 'TSNonNullExpression'].includes(type)) return
     if (type === 'ImportDeclaration') return
-    if (FUNCTION_NODE_TYPES.has(type) && node.span) {
-      if (!runAtOnce.has(node)) { functionSpans.push({ start: node.span.start, end: node.span.end }); return }
+    if (FUNCTION_NODE_TYPES.has(type) && typeof node.start === 'number') {
+      if (!runAtOnce.has(node)) { functionSpans.push({ start: node.start, end: node.end }); return }
       for (const key of ['params', 'body']) walk(node[key], false, owner)
       return
     }
@@ -904,72 +884,74 @@ function analyzeModuleScope (ast: any, content: string, readElsewhere: ReadonlyS
       case 'NewExpression': {
         const callee = unparenthesized(node.callee)
         if (FUNCTION_NODE_TYPES.has(callee?.type)) runAtOnce.add(callee)
-        if (callee?.type === 'Identifier') called.add(callee.value)
-        const first = node.arguments?.[0]?.expression
-        if (callee?.type === 'MemberExpression' && RUN_AT_ONCE_METHODS.has(callee.property?.value) && FUNCTION_NODE_TYPES.has(first?.type)) runAtOnce.add(first)
+        if (callee?.type === 'Identifier') called.add(callee.name)
+        const first = node.arguments?.[0]
+        if (callee?.type === 'MemberExpression' && RUN_AT_ONCE_METHODS.has(callee.property?.name) && FUNCTION_NODE_TYPES.has(first?.type)) runAtOnce.add(first)
         walk(node.callee, inCallArgs, owner)
-        const freeze = callee?.type === 'MemberExpression' && callee.object?.value === 'Object' && callee.property?.value === 'freeze'
-        for (const arg of node.arguments ?? []) walk(arg.expression, inCallArgs || !freeze, owner)
+        const freeze = callee?.type === 'MemberExpression' && callee.object?.name === 'Object' && callee.property?.name === 'freeze'
+        for (const arg of node.arguments ?? []) walk(arg, inCallArgs || !freeze, owner)
         return
       }
-      case 'TsSatisfiesExpression':
+      case 'TSSatisfiesExpression':
         walk(node.expression, true, owner)
         return
       case 'VariableDeclarator':
-        walk(node.init, inCallArgs, owner ?? (node.id?.type === 'Identifier' ? node.id.value : null))
+        walk(node.init, inCallArgs, owner ?? (node.id?.type === 'Identifier' ? node.id.name : null))
         return
       case 'MemberExpression':
         walk(node.object, inCallArgs, owner)
-        if (node.property?.type === 'Computed') walk(node.property, inCallArgs, owner)
+        if (node.computed) walk(node.property, inCallArgs, owner)
         return
-      case 'KeyValueProperty': {
+      case 'Property': {
         const key = node.key
-        if (!inCallArgs && key?.type !== 'Computed' && key?.span && node.value?.span && isPureTextValue(node.value)) {
-          const colon = content.indexOf(':', key.span.end)
-          if (colon > -1 && colon < node.value.span.start) {
-            found.push({ keyStart: key.span.start, colon, valueStart: node.value.span.start, valueEnd: node.value.span.end, key: content.slice(key.span.start, key.span.end), owner })
+        if (!inCallArgs && !node.computed && !node.shorthand && !node.method && node.kind === 'init' && typeof key?.start === 'number' && typeof node.value?.start === 'number' && isPureTextValue(node.value)) {
+          const colon = content.indexOf(':', key.end)
+          if (colon > -1 && colon < node.value.start) {
+            found.push({ keyStart: key.start, colon, valueStart: node.value.start, valueEnd: node.value.end, key: content.slice(key.start, key.end), owner })
           }
         }
-        if (propertyName(key) === 'fallback' && node.value?.span) noTrans.push({ start: node.value.span.start, end: node.value.span.end })
-        if (key?.type === 'Computed') walk(key, inCallArgs, owner)
+        if (propertyName(key) === 'fallback' && typeof node.value?.start === 'number') noTrans.push({ start: node.value.start, end: node.value.end })
+        if (node.computed) walk(key, inCallArgs, owner)
         walk(node.value, inCallArgs, owner)
         return
       }
       case 'ExportNamedDeclaration':
         if (!node.declaration) return
         break
-      case 'ExportDefaultExpression':
-        if (node.expression?.type === 'Identifier') return
+      case 'ExportDefaultDeclaration':
+        if (node.declaration?.type === 'Identifier') return
         break
       case 'Identifier':
-        readAtImport.add(node.value)
+        readAtImport.add(node.name)
         return
       case 'JSXAttribute':
-        if (node.name?.value === 'fallback' && node.value?.span) noTrans.push({ start: node.value.span.start, end: node.value.span.end })
+        if (node.name?.name === 'fallback' && typeof node.value?.start === 'number') noTrans.push({ start: node.value.start, end: node.value.end })
         break
       case 'JSXElement': {
-        const tag = node.opening?.name?.type === 'Identifier' ? node.opening.name.value : ''
+        const tag = node.openingElement?.name?.type === 'JSXIdentifier' ? node.openingElement.name.name : ''
         const children = node.children ?? []
-        if (PLAIN_TEXT_ELEMENTS.has(tag) && children.length) noTrans.push({ start: children[0].span.start, end: children[children.length - 1].span.end })
+        if (PLAIN_TEXT_ELEMENTS.has(tag) && children.length) noTrans.push({ start: children[0].start, end: children[children.length - 1].end })
         break
       }
     }
-    for (const key in node) if (key !== 'span') walk(node[key], inCallArgs, owner)
+    for (const key in node) if (key !== 'start' && key !== 'end') walk(node[key], inCallArgs, owner)
   }
   walk(ast.body, false, null)
   // what a function or class called (or created) at import reads, and the ones it calls in turn
   const done = new Set<string>()
   for (let name = [...called].find(n => declared.has(n) && !done.has(n)); name; name = [...called].find(n => declared.has(n) && !done.has(n))) {
     done.add(name)
-    const reads = (node: any): void => {
-      if (!node || typeof node !== 'object') return
-      if (Array.isArray(node)) { node.forEach(reads); return }
-      if (node.type === 'Identifier') readAtImport.add(node.value)
-      const callee = node.type === 'CallExpression' || node.type === 'NewExpression' ? unparenthesized(node.callee) : null
-      if (callee?.type === 'Identifier') called.add(callee.value)
-      for (const key in node) if (key !== 'span') reads(node[key])
-    }
-    reads(declared.get(name))
+    walkAst(declared.get(name), {
+      Identifier (node: any) { readAtImport.add(node.name) },
+      CallExpression (node: any) {
+        const callee = unparenthesized(node.callee)
+        if (callee?.type === 'Identifier') called.add(callee.name)
+      },
+      NewExpression (node: any) {
+        const callee = unparenthesized(node.callee)
+        if (callee?.type === 'Identifier') called.add(callee.name)
+      }
+    })
   }
   const mutated = mutatedNames(ast)
   const getters = found
@@ -986,11 +968,10 @@ async function importedNamesReadAtImport (file: string, content: string): Promis
   if (!/\bimport\b/.test(content)) return []
   try {
     const ast = await parseSource(content, file)
-    normalizeSpansToCharIndices(ast, content)
     const { readAtImport } = analyzeModuleScope(ast, content)
     return ast.body.filter((item: any) => item.type === 'ImportDeclaration').flatMap((item: any) => (item.specifiers ?? [])
-      .filter((spec: any) => spec.type === 'ImportSpecifier' && readAtImport.has(spec.local?.value))
-      .map((spec: any) => spec.imported?.value ?? spec.local.value))
+      .filter((spec: any) => spec.type === 'ImportSpecifier' && readAtImport.has(spec.local?.name))
+      .map((spec: any) => spec.imported?.type === 'Identifier' ? spec.imported.name : (spec.imported?.value ?? spec.local.name)))
   } catch {
     return []
   }
@@ -1029,13 +1010,13 @@ function detectComponentBoundaries (
   if (!node) return
 
   // FunctionDeclaration with uppercase name
-  if (node.type === 'FunctionDeclaration' && node.identifier?.value && /^[A-Z]/.test(node.identifier.value)) {
+  if (node.type === 'FunctionDeclaration' && node.id?.name && /^[A-Z]/.test(node.id.name)) {
     const body = node.body
-    if (isBlockBody(body) && body.span) {
+    if (isBlockBody(body) && typeof body.start === 'number') {
       components.push({
-        name: node.identifier.value,
-        bodyStart: body.span.start,
-        bodyEnd: body.span.end,
+        name: node.id.name,
+        bodyStart: body.start,
+        bodyEnd: body.end,
         ...tBinding(node, body),
         ...functionFacts(node)
       })
@@ -1043,21 +1024,17 @@ function detectComponentBoundaries (
   }
 
   // FunctionExpression with uppercase name.
-  // Covers `export default function TasksPage() { ... }` — SWC represents the
-  // function inside ExportDefaultDeclaration as a FunctionExpression, not a
-  // FunctionDeclaration. Deduplicate against bodies already registered by the
-  // VariableDeclarator path (e.g. `const Foo = function Foo() {}`).
-  if (node.type === 'FunctionExpression' && node.identifier?.value && /^[A-Z]/.test(node.identifier.value)) {
+  if (node.type === 'FunctionExpression' && node.id?.name && /^[A-Z]/.test(node.id.name)) {
     const body = node.body
-    if (isBlockBody(body) && body.span) {
+    if (isBlockBody(body) && typeof body.start === 'number') {
       const alreadyRegistered = components.some(
-        c => c.bodyStart === body.span.start && c.bodyEnd === body.span.end
+        c => c.bodyStart === body.start && c.bodyEnd === body.end
       )
       if (!alreadyRegistered) {
         components.push({
-          name: node.identifier.value,
-          bodyStart: body.span.start,
-          bodyEnd: body.span.end,
+          name: node.id.name,
+          bodyStart: body.start,
+          bodyEnd: body.end,
           ...tBinding(node, body),
           ...functionFacts(node)
         })
@@ -1066,12 +1043,12 @@ function detectComponentBoundaries (
   }
 
   // VariableDeclarator with uppercase name
-  if (node.type === 'VariableDeclarator' && node.id?.value && /^[A-Z]/.test(node.id.value)) {
+  if (node.type === 'VariableDeclarator' && node.id?.name && /^[A-Z]/.test(node.id.name)) {
     const init = node.init
     if (init) {
       // Direct arrow/function expression: const Greeting = () => { ... }
       if (init.type === 'ArrowFunctionExpression' || init.type === 'FunctionExpression') {
-        addComponentFromFunctionNode(node.id.value, init, content, components)
+        addComponentFromFunctionNode(node.id.name, init, content, components)
       }
       // Wrapped in a call: React.memo(...), React.forwardRef(...), memo(...), forwardRef(...)
       if (init.type === 'CallExpression') {
@@ -1079,15 +1056,15 @@ function detectComponentBoundaries (
         const isWrapper =
           // React.forwardRef, React.memo
           (callee?.type === 'MemberExpression' &&
-            (callee.property?.value === 'forwardRef' || callee.property?.value === 'memo')) ||
+            (callee.property?.name === 'forwardRef' || callee.property?.name === 'memo')) ||
           // forwardRef, memo (direct import)
           (callee?.type === 'Identifier' &&
-            (callee.value === 'forwardRef' || callee.value === 'memo'))
+            (callee.name === 'forwardRef' || callee.name === 'memo'))
 
         if (isWrapper && init.arguments?.length > 0) {
-          const arg = init.arguments[0]?.expression || init.arguments[0]
+          const arg = init.arguments[0]
           if (arg && (arg.type === 'ArrowFunctionExpression' || arg.type === 'FunctionExpression')) {
-            addComponentFromFunctionNode(node.id.value, arg, content, components, true)
+            addComponentFromFunctionNode(node.id.name, arg, content, components, true)
           }
         }
       }
@@ -1097,11 +1074,11 @@ function detectComponentBoundaries (
   // Not a component, but a function with a `t` of its own (`const { t } = await getT()` in `generateMetadata`,
   // a custom hook), or in a Server Component file one that can await getT(): an async one, or the metadata
   // functions Next.js awaits
-  if (FUNCTION_LIKE.has(node.type) && node.body?.span && !components.some(c => c.bodyStart === node.body.span.start)) {
-    const name: string | undefined = node.identifier?.value
+  if (FUNCTION_LIKE.has(node.type) && typeof node.body?.start === 'number' && !components.some(c => c.bodyStart === node.body.start)) {
+    const name: string | undefined = node.id?.name
     const ownHook = isBlockBody(node.body) && bindsT({}, node.body) === 'translation'
     if (ownHook || (serverFile && (node.async || /^generate(?:Metadata|Viewport)$/.test(name ?? '')))) {
-      addComponentFromFunctionNode(`${name ?? 'function'}@${node.body.span.start}`, node, content, components, false, true)
+      addComponentFromFunctionNode(`${name ?? 'function'}@${node.body.start}`, node, content, components, false, true)
     }
   }
 
@@ -1122,29 +1099,26 @@ const FUNCTION_LIKE = new Set(['FunctionDeclaration', 'FunctionExpression', 'Arr
 
 /** Where a function starts, whether it is async, and the translation hook it calls without taking `t`. */
 function functionFacts (fnNode: any, wrapped = false): Pick<ComponentBoundary, 'start' | 'isAsync' | 'wrapped' | 'hookPattern' | 'i18nParam' | 'returnType'> {
-  const facts: Pick<ComponentBoundary, 'start' | 'isAsync' | 'wrapped' | 'hookPattern' | 'i18nParam' | 'returnType'> = { start: fnNode.span?.start, isAsync: !!fnNode.async }
+  const facts: Pick<ComponentBoundary, 'start' | 'isAsync' | 'wrapped' | 'hookPattern' | 'i18nParam' | 'returnType'> = { start: fnNode.start, isAsync: !!fnNode.async }
   if (wrapped) facts.wrapped = true
   if ((fnNode.params ?? []).some((p: any) => patternBinds(p, 'i18n'))) facts.i18nParam = true
-  const returnType = fnNode.returnType?.typeAnnotation?.span
-  if (returnType) facts.returnType = { start: returnType.start, end: returnType.end }
-  for (const stmt of isBlockBody(fnNode.body) ? fnNode.body.stmts ?? [] : []) {
+  const returnType = fnNode.returnType?.typeAnnotation
+  if (typeof returnType?.start === 'number') facts.returnType = { start: returnType.start, end: returnType.end }
+  for (const stmt of isBlockBody(fnNode.body) ? fnNode.body.body ?? [] : []) {
     for (const d of stmt.type === 'VariableDeclaration' ? stmt.declarations ?? [] : []) {
       const call = d.init?.type === 'AwaitExpression' ? d.init.argument : d.init
       const hook = call?.type === 'CallExpression' ? dottedName(call.callee)?.split('.').pop() : null
       const props = d.id?.type === 'ObjectPattern' ? d.id.properties ?? [] : []
       if (!hook || !HOOK_CALL_RE.test(hook) || !props.length || props.some((p: any) => p.type === 'RestElement')) continue
-      facts.hookPattern = { statement: stmt.span.start, first: props[0].span.start, last: props[props.length - 1].span.end, names: props.map((p: any) => p.key?.value).filter(Boolean) }
+      facts.hookPattern = { statement: stmt.start, first: props[0].start, last: props[props.length - 1].end, names: props.map((p: any) => p.key?.name).filter(Boolean) }
       return facts
     }
   }
   return facts
 }
 
-/**
- * swc >=1.16 types function bodies as 'FunctionBody'; older versions used 'BlockStatement'.
- */
 function isBlockBody (body: any): boolean {
-  return body?.type === 'BlockStatement' || body?.type === 'FunctionBody'
+  return body?.type === 'BlockStatement'
 }
 
 /**
@@ -1160,21 +1134,21 @@ function addComponentFromFunctionNode (
   anyExpressionBody = false
 ): void {
   const body = fnNode.body
-  if (isBlockBody(body) && body.span) {
+  if (isBlockBody(body) && typeof body.start === 'number') {
     components.push({
       name,
-      bodyStart: body.span.start,
-      bodyEnd: body.span.end,
+      bodyStart: body.start,
+      bodyEnd: body.end,
       ...tBinding(fnNode, body),
       ...functionFacts(fnNode, wrapped)
     })
-  } else if ((isJSXExpression(body) || anyExpressionBody) && body?.span) {
+  } else if ((isJSXExpression(body) || anyExpressionBody) && typeof body?.start === 'number') {
     // `const Hint = () => <p>…</p>`: a component too; its body becomes a block when it needs the hook
     // (as does `async () => ({ title: … })`, a server function)
     components.push({
       name,
-      bodyStart: body.span.start,
-      bodyEnd: body.span.end,
+      bodyStart: body.start,
+      bodyEnd: body.end,
       ...tBinding(fnNode, {}),
       ...functionFacts(fnNode, wrapped),
       expressionBody: true
@@ -1184,7 +1158,7 @@ function addComponentFromFunctionNode (
 
 /** JSX, possibly in parentheses. */
 function isJSXExpression (expr: any): boolean {
-  if (expr?.type === 'ParenthesisExpression') return isJSXExpression(expr.expression)
+  if (expr?.type === 'ParenthesizedExpression') return isJSXExpression(expr.expression)
   return expr?.type === 'JSXElement' || expr?.type === 'JSXFragment'
 }
 
@@ -1197,8 +1171,8 @@ function isJSXExpression (expr: any): boolean {
  */
 function bindsT (fnNode: any, body: any): 'translation' | 'other' | null {
   if ((fnNode.params ?? []).some((p: any) => patternBinds(p, 't'))) return 'translation'
-  for (const stmt of body.stmts ?? []) {
-    if (stmt.type === 'FunctionDeclaration' && stmt.identifier?.value === 't') return 'other'
+  for (const stmt of body.body ?? []) {
+    if (stmt.type === 'FunctionDeclaration' && stmt.id?.name === 't') return 'other'
     for (const d of stmt.type === 'VariableDeclaration' ? stmt.declarations ?? [] : []) {
       if (!patternBinds(d.id, 't')) continue
       const call = d.init?.type === 'AwaitExpression' ? d.init.argument : d.init
@@ -1226,15 +1200,13 @@ function tBinding (fnNode: any, body: any): { hasUseTranslation: boolean, ownT?:
 /** Whether a binding pattern (a parameter, a destructuring) binds `name`; defaults and renamed keys aside. */
 function patternBinds (pat: any, name: string): boolean {
   switch (pat?.type) {
-    case 'Identifier': return pat.value === name
-    case 'Parameter': return patternBinds(pat.pat, name)
+    case 'Identifier': return pat.name === name
+    case 'TSParameterProperty': return patternBinds(pat.parameter, name)
     case 'AssignmentPattern': return patternBinds(pat.left, name)
     case 'RestElement': return patternBinds(pat.argument, name)
     case 'ArrayPattern': return (pat.elements ?? []).some((e: any) => patternBinds(e, name))
     case 'ObjectPattern': return (pat.properties ?? []).some((p: any) =>
-      p.type === 'KeyValuePatternProperty'
-        ? patternBinds(p.value, name)
-        : p.type === 'AssignmentPatternProperty' ? p.key?.value === name : patternBinds(p.argument, name))
+      p.type === 'Property' ? patternBinds(p.value, name) : patternBinds(p.argument, name))
     default: return false
   }
 }
@@ -1256,11 +1228,11 @@ function isTranslationCall (node: any, functions: readonly string[] = []): boole
 
 /** A callee as a dotted name (`this.props.t`, `i18n.t`), or null for a computed one. */
 function dottedName (callee: any): string | null {
-  if (callee?.type === 'Identifier') return callee.value
+  if (callee?.type === 'Identifier') return callee.name
   if (callee?.type === 'ThisExpression') return 'this'
-  if (callee?.type !== 'MemberExpression' || callee.property?.type !== 'Identifier') return null
+  if (callee?.type !== 'MemberExpression' || callee.computed || callee.property?.type !== 'Identifier') return null
   const object = dottedName(callee.object)
-  return object && `${object}.${callee.property.value}`
+  return object && `${object}.${callee.property.name}`
 }
 
 /**
@@ -1292,9 +1264,9 @@ const LOG_OBJECTS = /^(?:logger|log|Sentry|sentry|Bugsnag|bugsnag|Rollbar|rollba
 /** A call to one of `NON_TEXT_METHODS` or `NON_TEXT_FUNCTIONS` (`el.closest('button, a')`, `gtag(…)`). */
 function isNonTextMethodCall (node: any): boolean {
   const callee = node.callee
-  if (callee?.type === 'Identifier') return NON_TEXT_FUNCTIONS.has(callee.value)
-  if (callee?.type !== 'MemberExpression' || callee.property?.type !== 'Identifier') return false
-  return NON_TEXT_METHODS.has(callee.property.value) || (callee.object?.type === 'Identifier' && LOG_OBJECTS.test(callee.object.value))
+  if (callee?.type === 'Identifier') return NON_TEXT_FUNCTIONS.has(callee.name)
+  if (callee?.type !== 'MemberExpression' || callee.computed || callee.property?.type !== 'Identifier') return false
+  return NON_TEXT_METHODS.has(callee.property.name) || (callee.object?.type === 'Identifier' && LOG_OBJECTS.test(callee.object.name))
 }
 
 /**
@@ -1302,12 +1274,12 @@ function isNonTextMethodCall (node: any): boolean {
  * body), a file's content (`new Blob([…])`, `new File(…)`, `saveAs()`, `fs.writeFile()`, a zip's `.file(name, data)`).
  */
 function isDataSink (node: any): boolean {
-  if (node.type === 'NewExpression') return node.callee?.type === 'Identifier' && /^(?:Blob|File)$/.test(node.callee.value)
+  if (node.type === 'NewExpression') return node.callee?.type === 'Identifier' && /^(?:Blob|File)$/.test(node.callee.name)
   if (node.type !== 'CallExpression') return false
   if (isConsoleCall(node)) return true
   const callee = node.callee
-  if (callee?.type === 'Identifier') return /^(?:encodeURIComponent|encodeURI|btoa|saveAs)$/.test(callee.value)
-  const method = callee?.type === 'MemberExpression' ? callee.property?.value : null
+  if (callee?.type === 'Identifier') return /^(?:encodeURIComponent|encodeURI|btoa|saveAs)$/.test(callee.name)
+  const method = callee?.type === 'MemberExpression' && !callee.computed ? callee.property?.name : null
   return /^(?:writeFile|writeFileSync|appendFile|appendFileSync)$/.test(method ?? '') || (method === 'file' && (node.arguments?.length ?? 0) > 1)
 }
 
@@ -1324,20 +1296,24 @@ function collectDataOnlyNames (ast: any): Set<string> {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) { node.forEach(n => walk(n, at)); return }
     if (node.type === 'VariableDeclarator') {
-      if (node.id?.type === 'Identifier') declared.add(node.id.value)
+      if (node.id?.type === 'Identifier') declared.add(node.id.name)
       else walk(node.id, at)
-      walk(node.init, at === '' ? '' : node.id?.type === 'Identifier' ? node.id.value : at)
+      walk(node.init, at === '' ? '' : node.id?.type === 'Identifier' ? node.id.name : at)
       return
     }
     if (node.type === 'MemberExpression') {
       walk(node.object, at)
-      if (node.property?.type === 'Computed') walk(node.property, at)
+      if (node.computed) walk(node.property, at)
       return
     }
-    if (node.type === 'KeyValueProperty') { walk(node.value, at); return }
-    if (node.type === 'Identifier') { uses.set(node.value, [...uses.get(node.value) ?? [], at]); return }
+    if (node.type === 'Property') {
+      if (node.computed) walk(node.key, at)
+      walk(node.value, at)
+      return
+    }
+    if (node.type === 'Identifier') { uses.set(node.name, [...uses.get(node.name) ?? [], at]); return }
     const inner = at === '' || isDataSink(node) ? '' : at
-    for (const key in node) if (key !== 'span') walk(node[key], key === 'callee' ? at : inner)
+    for (const key in node) if (key !== 'start' && key !== 'end') walk(node[key], key === 'callee' ? at : inner)
   }
   walk(ast, null)
   const only = new Set<string>()
@@ -1365,14 +1341,13 @@ const renderedStrings = new WeakSet<object>()
 /** Marks the strings an expression rendered as a JSX child can produce: itself, a branch, a fallback. */
 function markRendered (expr: any): void {
   if (!expr) return
-  if (expr.type === 'StringLiteral') renderedStrings.add(expr)
+  if (expr.type === 'Literal' && typeof expr.value === 'string') renderedStrings.add(expr)
   else if (expr.type === 'ConditionalExpression') {
     markRendered(expr.consequent)
     markRendered(expr.alternate)
-  } else if (expr.type === 'BinaryExpression' && LOGICAL_OPERATORS.has(expr.operator)) {
-    // swc types `&&`, `||` and `??` as a BinaryExpression
+  } else if (expr.type === 'LogicalExpression' && LOGICAL_OPERATORS.has(expr.operator)) {
     markRendered(expr.right)
-  } else if (expr.type === 'ParenthesisExpression') markRendered(expr.expression)
+  } else if (expr.type === 'ParenthesizedExpression') markRendered(expr.expression)
 }
 
 /** Per file, the strings `collectDataStrings` found (set by the scan, read by the visit). */
@@ -1392,33 +1367,37 @@ const DATA_LISTS = /^(?:order|ids|keys|values|types|kinds|codes|ignore|ignored|i
  */
 function collectDataStrings (ast: any): Set<string> {
   const found = new Set<string>()
-  const add = (node: any) => { if (node?.type === 'StringLiteral') found.add(node.value) }
-  const addList = (node: any) => { if (node?.type === 'ArrayExpression') for (const e of node.elements ?? []) add(e?.expression) }
-  const walk = (node: any): void => {
-    if (!node || typeof node !== 'object') return
-    if (Array.isArray(node)) { node.forEach(walk); return }
-    if (node.type === 'BinaryExpression' && COMPARISON_OPERATORS.has(node.operator)) { add(node.left); add(node.right) }
-    if (node.type === 'SwitchCase') add(node.test)
-    if (node.type === 'KeyValueProperty') {
+  const add = (node: any) => { if (node?.type === 'Literal' && typeof node.value === 'string') found.add(node.value) }
+  const addList = (node: any) => { if (node?.type === 'ArrayExpression') for (const e of node.elements ?? []) add(e) }
+  walkAst(ast, {
+    BinaryExpression (node: any) {
+      if (COMPARISON_OPERATORS.has(node.operator)) { add(node.left); add(node.right) }
+    },
+    SwitchCase (node: any) { add(node.test) },
+    Property (node: any) {
       add(node.key)
       const name = propertyName(node.key)
       if (name && DATA_KEYS.has(name)) add(node.value)
       if (name && DATA_LISTS.test(name)) addList(node.value)
+    },
+    VariableDeclarator (node: any) {
+      if (DATA_LISTS.test(node.id?.name ?? '')) addList(node.init)
+    },
+    JSXAttribute (node: any) {
+      if (DATA_KEYS.has(node.name?.name) && node.value?.type === 'Literal' && typeof node.value.value === 'string') add(node.value)
+    },
+    CallExpression (node: any) {
+      if (isNonTextMethodCall(node)) {
+        for (const arg of node.arguments ?? []) add(arg)
+        if (node.callee?.type === 'MemberExpression') addList(node.callee.object)
+      }
+      // what goes into such a list: `ignore.push('Failed to fetch')`, matched against an error's message later
+      const callee = node.callee
+      if (callee?.type === 'MemberExpression' && !callee.computed && /^(?:push|unshift)$/.test(callee.property?.name) && DATA_LISTS.test(callee.object?.name ?? '')) {
+        for (const arg of node.arguments ?? []) add(arg)
+      }
     }
-    if (node.type === 'VariableDeclarator' && DATA_LISTS.test(node.id?.value ?? '')) addList(node.init)
-    if (node.type === 'JSXAttribute' && DATA_KEYS.has(node.name?.value) && node.value?.type === 'StringLiteral') add(node.value)
-    if (node.type === 'CallExpression' && isNonTextMethodCall(node)) {
-      for (const arg of node.arguments ?? []) add(arg.expression)
-      if (node.callee?.type === 'MemberExpression') addList(node.callee.object)
-    }
-    // what goes into such a list: `ignore.push('Failed to fetch')`, matched against an error's message later
-    const callee = node.type === 'CallExpression' ? node.callee : null
-    if (callee?.type === 'MemberExpression' && /^(?:push|unshift)$/.test(callee.property?.value) && DATA_LISTS.test(callee.object?.value ?? '')) {
-      for (const arg of node.arguments ?? []) add(arg.expression)
-    }
-    for (const key in node) if (key !== 'span') walk(node[key])
-  }
-  walk(ast)
+  })
   return found
 }
 
@@ -1480,10 +1459,10 @@ function collectScopedNames (ast: any, nameOf: (node: any) => string | null): Sc
   const walk = (node: any, start: number, end: number): void => {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) { node.forEach(n => walk(n, start, end)); return }
-    if (FUNCTION_NODE_TYPES.has(node.type) && node.span) { start = node.span.start; end = node.span.end }
+    if (FUNCTION_NODE_TYPES.has(node.type) && typeof node.start === 'number') { start = node.start; end = node.end }
     const name = nameOf(node)
     if (name) found.push({ name, start, end })
-    for (const key in node) if (key !== 'span') walk(node[key], start, end)
+    for (const key in node) if (key !== 'start' && key !== 'end') walk(node[key], start, end)
   }
   walk(ast, 0, Infinity)
   return found
@@ -1501,15 +1480,15 @@ const elementNames = new Map<string, ScopedName[]>()
 function isJsxValue (node: any): boolean {
   if (!node) return false
   if (node.type === 'JSXElement' || node.type === 'JSXFragment') return true
-  if (node.type === 'ParenthesisExpression') return isJsxValue(node.expression)
+  if (node.type === 'ParenthesizedExpression') return isJsxValue(node.expression)
   if (node.type === 'ConditionalExpression') return isJsxValue(node.consequent) || isJsxValue(node.alternate)
-  return node.type === 'BinaryExpression' && LOGICAL_OPERATORS.has(node.operator) && isJsxValue(node.right)
+  return node.type === 'LogicalExpression' && LOGICAL_OPERATORS.has(node.operator) && isJsxValue(node.right)
 }
 
 /** The variable a declaration or an assignment gives JSX to: its value is an element, never a placeholder. */
 function elementVariableOf (node: any): string | null {
-  if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && isJsxValue(node.init)) return node.id.value
-  if (node.type === 'AssignmentExpression' && node.left?.type === 'Identifier' && isJsxValue(node.right)) return node.left.value
+  if (node.type === 'VariableDeclarator' && node.id?.type === 'Identifier' && isJsxValue(node.init)) return node.id.name
+  if (node.type === 'AssignmentExpression' && node.left?.type === 'Identifier' && isJsxValue(node.right)) return node.left.name
   return null
 }
 
@@ -1517,28 +1496,15 @@ function elementVariableOf (node: any): string | null {
 function stateSetterOf (node: any): string | null {
   if (node.type !== 'VariableDeclarator' || node.id?.type !== 'ArrayPattern' || node.init?.type !== 'CallExpression') return null
   const callee = node.init.callee
-  const hook = callee?.type === 'Identifier' ? callee.value : callee?.type === 'MemberExpression' ? callee.property?.value : null
+  const hook = callee?.type === 'Identifier' ? callee.name : callee?.type === 'MemberExpression' ? callee.property?.name : null
   const setter = node.id.elements?.[1]
-  return /^use(?:State|Reducer)$/.test(hook ?? '') && setter?.type === 'Identifier' ? setter.value : null
-}
-
-/**
- * `a?.b('x')`: swc puts the member of an optional call in an `OptionalChainingExpression`; unwrapped, the call
- * reads as `a.b('x')` to every check of what is called (`el?.querySelector('h1, h2')` is a selector too).
- */
-function unwrapOptionalCallees (node: any): void {
-  if (!node || typeof node !== 'object') return
-  if (Array.isArray(node)) { node.forEach(unwrapOptionalCallees); return }
-  if (node.type === 'CallExpression' && node.callee?.type === 'OptionalChainingExpression' && node.callee.base?.type === 'MemberExpression') {
-    node.callee = node.callee.base
-  }
-  for (const key in node) if (key !== 'span') unwrapOptionalCallees(node[key])
+  return /^use(?:State|Reducer)$/.test(hook ?? '') && setter?.type === 'Identifier' ? setter.name : null
 }
 
 /** `console.log(...)`, `console.warn(...)`: their arguments are for developers, however they are built. */
 function isConsoleCall (node: any): boolean {
   const callee = node.callee
-  return callee?.type === 'MemberExpression' && callee.object?.type === 'Identifier' && callee.object.value === 'console'
+  return callee?.type === 'MemberExpression' && callee.object?.type === 'Identifier' && callee.object.name === 'console'
 }
 
 /**
@@ -1567,11 +1533,11 @@ function visitNodeForStrings (
     // reads as a sentence (`noMatchFilters='No one matches these filters.'`); a DOM element's attributes are known
     if (name && /^[A-Z]/.test(name)) {
       for (const attr of node.attributes ?? []) {
-        const attrName = attr.type === 'JSXAttribute' && attr.name?.type === 'Identifier' ? attr.name.value : null
+        const attrName = attr.type === 'JSXAttribute' && attr.name?.type === 'JSXIdentifier' ? attr.name.name : null
         if (!attrName || ignoredAttributeSet.has(attrName) || element.removed.has(attrName.toLowerCase())) continue
         // the `text` of a component named for text is its text (`<FieldLabel text='Scopes' />`, `<FitTitle text=…>`)
         const textOfTextComponent = attrName === 'text' && TEXT_COMPONENT_RE.test(name)
-        if (textOfTextComponent || isTextPropName(attrName) || (attr.value?.type === 'StringLiteral' && isProse(attr.value.value))) {
+        if (textOfTextComponent || isTextPropName(attrName) || (attr.value?.type === 'Literal' && typeof attr.value.value === 'string' && isProse(attr.value.value))) {
           element.accepted.add(attrName.toLowerCase())
         }
       }
@@ -1583,13 +1549,13 @@ function visitNodeForStrings (
 
   // A title set is text, a single word too: `useDocumentTitle('Projects')`, `setTitle(busy ? 'Saving' : 'Saved')`;
   // `getPageTitle('dashboard')` looks one up
-  if (node.type === 'CallExpression' && /^(?:set|use|update)\w*Title$/.test(getCalleeName(node.callee) ?? '')) markRendered(node.arguments?.[0]?.expression)
+  if (node.type === 'CallExpression' && /^(?:set|use|update)\w*Title$/.test(getCalleeName(node.callee) ?? '')) markRendered(node.arguments?.[0])
 
   // Its string arguments are not text; what it is called on and the functions it gets may hold some
   // (`el.addEventListener('click', () => { status.textContent = 'Copied to clipboard' })`)
   if (node.type === 'CallExpression' && isNonTextMethodCall(node)) {
     visit(node.callee)
-    for (const arg of node.arguments ?? []) visitTextHolders(arg.expression, content, file, config, candidates, jsx)
+    for (const arg of node.arguments ?? []) visitTextHolders(arg, content, file, config, candidates, jsx)
     return
   }
 
@@ -1604,11 +1570,11 @@ function visitNodeForStrings (
   if (node.type === 'JSXAttribute') {
     const nameNode = node.name
     let attrName: string | null = null
-    if (nameNode?.type === 'Identifier') {
-      attrName = nameNode.value
+    if (nameNode?.type === 'JSXIdentifier') {
+      attrName = nameNode.name
     } else if (nameNode?.type === 'JSXNamespacedName') {
       // e.g. data-testid
-      attrName = `${nameNode.namespace?.value ?? ''}:${nameNode.name?.value ?? ''}`
+      attrName = `${nameNode.namespace?.name ?? ''}:${nameNode.name?.name ?? ''}`
     }
     // A rule that adds an attribute on this element wins over the built-in skip list (e.g. `name`)
     const added = attrName != null && jsx?.element?.accepted.has(attrName.toLowerCase())
@@ -1641,9 +1607,9 @@ function visitNodeForStrings (
   // (`{ ht: 'by human', tm: 'by translation memory' }`); a single word beside them may be a code (`icon: 'check'`)
   if (node.type === 'ObjectExpression') {
     for (const p of node.properties ?? []) visit(p)
-    const values = (node.properties ?? []).map((p: any) => p.type === 'KeyValueProperty' ? p.value : null)
-    const found = (v: any) => candidates.some(c => c.offset === v.span?.start && c.endOffset === v.span?.end)
-    if (values.length > 1 && values.every((v: any) => v?.type === 'StringLiteral') && values.some(found)) {
+    const values = (node.properties ?? []).map((p: any) => p.type === 'Property' && !p.shorthand ? p.value : null)
+    const found = (v: any) => candidates.some(c => c.offset === v?.start && c.endOffset === v?.end)
+    if (values.length > 1 && values.every((v: any) => v?.type === 'Literal' && typeof v.value === 'string') && values.some(found)) {
       for (const [i, value] of values.entries()) {
         const property = node.properties[i]
         if (found(value) || nonTextParts(property, file, config, true) === 'all' || isTechnicalKey(propertyName(property.key) ?? '')) continue
@@ -1662,9 +1628,9 @@ function visitNodeForStrings (
     visit(node.consequent)
     visit(node.alternate)
     const branches = [node.consequent, node.alternate]
-    const found = (b: any) => candidates.some(c => c.offset === b?.span?.start && c.endOffset === b?.span?.end)
+    const found = (b: any) => candidates.some(c => c.offset === b?.start && c.endOffset === b?.end)
     branches.forEach((b, i) => {
-      if (b?.type !== 'StringLiteral' || found(b) || !found(branches[1 - i])) return
+      if (!(b?.type === 'Literal' && typeof b.value === 'string') || found(b) || !found(branches[1 - i])) return
       const candidate = stringCandidate(b, content, file, config, jsx?.element?.accepted, true)
       if (candidate) candidates.push(candidate)
     })
@@ -1672,7 +1638,7 @@ function visitNodeForStrings (
   }
 
   // Check if this is a string literal
-  if (node.type === 'StringLiteral') {
+  if (node.type === 'Literal' && typeof node.value === 'string') {
     const candidate = stringCandidate(node, content, file, config, jsx?.element?.accepted, renderedStrings.has(node))
     if (candidate) candidates.push(candidate)
   }
@@ -1684,26 +1650,26 @@ function visitNodeForStrings (
 
     if (quasis?.length === 1 && (!expressions || expressions.length === 0)) {
       // Static template literal (no interpolation), e.g. `Welcome back`
-      const raw = quasis[0].raw || quasis[0].cooked || ''
+      const raw = quasis[0].value?.raw || quasis[0].value?.cooked || ''
       const trimmed = raw.trim()
-      if (trimmed && node.span && typeof node.span.start === 'number') {
+      if (trimmed && typeof node.start === 'number') {
         const candidate = detectCandidate(
           trimmed,
-          node.span.start,
-          node.span.end,
+          node.start,
+          node.end,
           file,
           content,
           config
         )
         if (candidate && candidate.confidence >= 0.7) {
           candidate.type = 'template-literal'
-          if (node.span.start > 0 && content[node.span.start - 1] === '=') {
+          if (node.start > 0 && content[node.start - 1] === '=') {
             candidate.type = 'jsx-attribute'
           }
           candidates.push(candidate)
         }
       }
-    } else if (quasis?.length > 1 && expressions?.length > 0 && node.span) {
+    } else if (quasis?.length > 1 && expressions?.length > 0 && typeof node.start === 'number') {
       // Template literal with interpolation, e.g. `${count}-day streak`, possibly with a plural in it
       const plural = buildPluralTemplate(quasis, expressions, content)
       const result = plural
@@ -1714,8 +1680,8 @@ function visitNodeForStrings (
         if (trimmed) {
           const candidate = detectCandidate(
             trimmed,
-            node.span.start,
-            node.span.end,
+            node.start,
+            node.end,
             file,
             content,
             config
@@ -1731,7 +1697,7 @@ function visitNodeForStrings (
             }
             // Template literals mixing text + expressions are likely user-facing, plurals always
             candidate.confidence = Math.min(1, candidate.confidence + (plural ? 0.3 : 0.15))
-            if (node.span.start > 0 && content[node.span.start - 1] === '=') {
+            if (node.start > 0 && content[node.start - 1] === '=') {
               candidate.type = 'jsx-attribute'
             }
             if (candidate.confidence >= 0.7) {
@@ -1745,12 +1711,12 @@ function visitNodeForStrings (
 
   // Check if this is JSX text content (e.g. <h1>Hello World</h1>)
   if (node.type === 'JSXText') {
-    if (node.span && typeof node.span.start === 'number') {
-      const raw = content.slice(node.span.start, node.span.end)
+    if (typeof node.start === 'number') {
+      const raw = content.slice(node.start, node.end)
       const trimmed = raw.trim()
       if (trimmed) {
         const trimmedStart = raw.indexOf(trimmed)
-        const offset = node.span.start + trimmedStart
+        const offset = node.start + trimmedStart
         const endOffset = offset + trimmed.length
         const candidate = detectCandidate(jsxTextValue(trimmed), offset, endOffset, file, content, config, undefined, true)
         if (candidate) {
@@ -1862,25 +1828,30 @@ function nonTextParts (node: any, file: string, config: I18nextToolkitConfig, wi
     case 'NewExpression':
       // `new Error('…')` is for developers, `new RegExp('…')` a pattern
       // `new Blob(['…'])` is a file's content
-      return node.callee?.type === 'Identifier' && /^RegExp$|Error$|^Blob$|^File$/.test(node.callee.value) ? 'all' : null
+      return node.callee?.type === 'Identifier' && /^RegExp$|Error$|^Blob$|^File$/.test(node.callee.name) ? 'all' : null
     // a type is no value: `useState<{ label: 'asc' | 'desc' }>()`; nor is a literal kept as its type (`'on' as const`)
-    case 'TsConstAssertion':
-    case 'TsTypeAnnotation':
-    case 'TsTypeParameterInstantiation':
-    case 'TsTypeParameterDeclaration':
-    case 'TsTypeAliasDeclaration':
-    case 'TsInterfaceDeclaration':
-    case 'TsLiteralType':
+    case 'TSAsExpression':
+      return node.typeAnnotation?.type === 'TSTypeReference' &&
+        node.typeAnnotation.typeName?.type === 'Identifier' &&
+        node.typeAnnotation.typeName.name === 'const'
+        ? 'all'
+        : ['typeAnnotation']
+    case 'TSTypeAnnotation':
+    case 'TSTypeParameterInstantiation':
+    case 'TSTypeParameterDeclaration':
+    case 'TSTypeAliasDeclaration':
+    case 'TSInterfaceDeclaration':
+    case 'TSLiteralType':
       return 'all'
     case 'JSXElement': {
       if (isTransComponent(node, config.extract.transComponents)) return 'all'
       // an icon's ligature is no text; its `aria-label` and `data-tip` are
       if (isIconElement(node)) return ['children']
       // what code, scripts and styles show (`ignoredTags`, as for lint); inside a sentence it stays in its <Trans>
-      const tag = node.opening?.name?.type === 'Identifier' ? node.opening.name.value.toLowerCase() : null
+      const tag = node.openingElement?.name?.type === 'JSXIdentifier' ? node.openingElement.name.name.toLowerCase() : null
       return tag && (ignoredTags.includes(tag) || config.extract.ignoredTags?.some(t => t.toLowerCase() === tag)) ? 'all' : null
     }
-    case 'KeyValueProperty':
+    case 'Property':
       // a key names something and is never text; a call there is even a syntax error (`{ 'a b': 1 }`); class
       // names and styles are none either, however deep (`classNames: { container: () => 'btn btn-secondary' }`)
       return isModelPromptName(propertyName(node.key)) || STYLE_PROPERTY_RE.test(propertyName(node.key) ?? '') ? 'all' : ['key']
@@ -1889,17 +1860,17 @@ function nonTextParts (node: any, file: string, config: I18nextToolkitConfig, wi
     case 'BinaryExpression':
       // the strings a value is compared with are data (`status === 'Active'`)
       if (!COMPARISON_OPERATORS.has(node.operator)) return null
-      return ['left', 'right'].filter(k => node[k]?.type === 'StringLiteral' || node[k]?.type === 'TemplateLiteral')
+      return ['left', 'right'].filter(k => (node[k]?.type === 'Literal' && typeof node[k].value === 'string') || node[k]?.type === 'TemplateLiteral')
     case 'SwitchCase':
       return ['test']
     case 'FunctionDeclaration':
       // a prompt is the input of a language model: translating it changes what the model does
-      return isModelPromptName(node.identifier?.value) ? 'all' : null
+      return isModelPromptName(node.id?.name) ? 'all' : null
     case 'VariableDeclarator':
       // a prompt, or a variable used only to build data: a log line (`const took = …; console.log(took)`), a
       // `mailto:` body, a file's content
-      return isModelPromptName(node.id?.value) ||
-        (node.id?.type === 'Identifier' && dataOnlyNames.get(file)?.has(node.id.value))
+      return isModelPromptName(node.id?.name) ||
+        (node.id?.type === 'Identifier' && dataOnlyNames.get(file)?.has(node.id.name))
         ? 'all'
         : null
     default:
@@ -1911,7 +1882,7 @@ function nonTextParts (node: any, file: string, config: I18nextToolkitConfig, wi
 function forEachChild (node: any, except: 'all' | string[] | null, visit: (child: any) => void): void {
   if (except === 'all') return
   for (const key in node) {
-    if (key === 'span' || except?.includes(key)) continue
+    if (key === 'start' || key === 'end' || except?.includes(key)) continue
     const value = node[key]
     if (Array.isArray(value)) value.forEach(item => item && typeof item === 'object' && visit(item))
     else if (value && typeof value === 'object') visit(value)
@@ -1920,30 +1891,30 @@ function forEachChild (node: any, except: 'all' | string[] | null, visit: (child
 
 /** A string literal as a candidate of enough confidence, or null; `textSlot` takes a single word as text. */
 function stringCandidate (
-  stringNode: StringLiteral,
+  stringNode: Literal & { value: string },
   content: string,
   file: string,
   config: I18nextToolkitConfig,
   accepted: ReadonlySet<string> | undefined,
   textSlot: boolean
 ): CandidateString | null {
-  if (!stringNode.span || typeof stringNode.span.start !== 'number') return null
+  if (typeof stringNode.start !== 'number') return null
   // the same string as data elsewhere in the file: translating it here breaks the match there (what a JSX
   // element renders and an attribute's value, `data-tip='overridden'`, are shown, never matched)
   // nor a text property's (`{ value: 'Weekly', label: 'Weekly' }`)
-  const attributeValue = stringNode.span.start > 0 && content[stringNode.span.start - 1] === '='
-  const property = /([\w]+)\s*:\s*$/.exec(content.slice(Math.max(0, stringNode.span.start - 40), stringNode.span.start))?.[1]
+  const attributeValue = stringNode.start > 0 && content[stringNode.start - 1] === '='
+  const property = /([\w]+)\s*:\s*$/.exec(content.slice(Math.max(0, stringNode.start - 40), stringNode.start))?.[1]
   const textProperty = !!property && translatablePropertyLowerSet.has(property.toLowerCase())
   if (fileDataStrings.get(file)?.has(stringNode.value) && !renderedStrings.has(stringNode) && !attributeValue && !textProperty) return null
   // a text property's value is text, a single word too (`{ value: 'not', label: 'has not' }` beside `label: 'has'`);
   // a `name` names something more often than not
   const slot = textSlot || (textProperty && property!.toLowerCase() !== 'name')
-  const candidate = detectCandidate(stringNode.value, stringNode.span.start, stringNode.span.end, file, content, config, accepted, slot)
+  const candidate = detectCandidate(stringNode.value, stringNode.start, stringNode.end, file, content, config, accepted, slot)
   // in a text slot the place says it is text, whatever the words score
   if (candidate && slot) candidate.confidence = Math.max(candidate.confidence, 0.7)
   if (!candidate || candidate.confidence < 0.7) return null
   // Detect JSX attribute context: in JSX, attr="value" has = right before the opening quote
-  if (stringNode.span.start > 0 && content[stringNode.span.start - 1] === '=') candidate.type = 'jsx-attribute'
+  if (stringNode.start > 0 && content[stringNode.start - 1] === '=') candidate.type = 'jsx-attribute'
   return candidate
 }
 
@@ -1953,7 +1924,9 @@ const COMPARISON_OPERATORS = new Set(['===', '!==', '==', '!=', 'in', 'instanceo
 
 /** The name of an object property's key (`label`, `'aria-label'`), or null for a computed one. */
 function propertyName (key: any): string | null {
-  return key?.type === 'Identifier' || key?.type === 'StringLiteral' ? key.value : null
+  if (key?.type === 'Identifier') return key.name
+  if (key?.type === 'Literal' && typeof key.value === 'string') return key.value
+  return null
 }
 
 /** Visits the JSX elements and functions inside a value that is not text itself, and nothing else of it. */
@@ -1987,11 +1960,11 @@ function buildInterpolatedTemplate (
   content: string
 ): { text: string, interpolations: NonNullable<CandidateString['interpolations']>, alternative?: CandidateString['alternative'] } | null {
   // one optional part (`${left ? `, ${left} left` : ''}`): two texts, with it and without, not English in a value
-  const empty = (n: any) => (n?.type === 'StringLiteral' && n.value === '') || (n?.type === 'TemplateLiteral' && !n.expressions?.length && !(n.quasis?.[0]?.cooked ?? n.quasis?.[0]?.raw))
-  const optional = expressions.map(e => e?.type === 'ParenthesisExpression' ? e.expression : e)
+  const empty = (n: any) => (n?.type === 'Literal' && n.value === '') || (n?.type === 'TemplateLiteral' && !n.expressions?.length && !(n.quasis?.[0]?.value?.cooked ?? n.quasis?.[0]?.value?.raw))
+  const optional = expressions.map(e => e?.type === 'ParenthesizedExpression' ? e.expression : e)
     .map((e, i) => ({ e, i }))
     .filter(({ e }) => e?.type === 'ConditionalExpression' && empty(e.consequent) !== empty(e.alternate) &&
-      [e.consequent, e.alternate].some(b => (b?.type === 'StringLiteral' && /\p{L}/u.test(b.value)) || (b?.type === 'TemplateLiteral' && b.quasis?.some((q: any) => /\p{L}/u.test(q.cooked ?? q.raw ?? '')))))
+      [e.consequent, e.alternate].some(b => (b?.type === 'Literal' && typeof b.value === 'string' && /\p{L}/u.test(b.value)) || (b?.type === 'TemplateLiteral' && b.quasis?.some((q: any) => /\p{L}/u.test(q.value?.cooked ?? q.value?.raw ?? '')))))
   if (optional.length === 1) {
     const { e: choice, i: at } = optional[0]
     const part = empty(choice.consequent) ? choice.alternate : choice.consequent
@@ -2007,13 +1980,13 @@ function buildInterpolatedTemplate (
         return true
       }
       for (let i = 0; i < quasis.length; i++) {
-        text += quasis[i].cooked ?? quasis[i].raw ?? ''
+        text += quasis[i].value?.cooked ?? quasis[i].value?.raw ?? ''
         if (i >= expressions.length) continue
         if (i !== at) { if (!add(expressions[i])) return null; continue }
         if (!withPart) continue
-        if (part.type === 'StringLiteral') { text += part.value; continue }
+        if (part.type === 'Literal' && typeof part.value === 'string') { text += part.value; continue }
         for (let j = 0; j < part.quasis.length; j++) {
-          text += part.quasis[j].cooked ?? part.quasis[j].raw ?? ''
+          text += part.quasis[j].value?.cooked ?? part.quasis[j].value?.raw ?? ''
           if (j < part.expressions.length && !add(part.expressions[j])) return null
         }
       }
@@ -2027,7 +2000,7 @@ function buildInterpolatedTemplate (
         alternative: {
           content: without.text.trim(),
           interpolations: without.interpolations,
-          test: content.slice(choice.test.span.start, choice.test.span.end),
+          test: content.slice(choice.test.start, choice.test.end),
           mainWhen: part === choice.consequent
         }
       }
@@ -2040,7 +2013,7 @@ function buildInterpolatedTemplate (
 
   for (let i = 0; i < quasis.length; i++) {
     const quasi = quasis[i]
-    text += quasi.cooked ?? quasi.raw ?? ''
+    text += quasi.value?.cooked ?? quasi.value?.raw ?? ''
 
     if (i < expressions.length) {
       const info = resolveExpressionName(expressions[i], content, usedNames)
@@ -2094,13 +2067,13 @@ function buildPluralTemplate (
   const formText = (form: string): string | null => {
     let text = ''
     for (let i = 0; i < quasis.length; i++) {
-      text += quasis[i].cooked ?? quasis[i].raw ?? ''
+      text += quasis[i].value?.cooked ?? quasis[i].value?.raw ?? ''
       if (i >= expressions.length) continue
       if (i === pluralIndex) {
         text += form
         continue
       }
-      const expression = content.slice(expressions[i].span.start, expressions[i].span.end)
+      const expression = content.slice(expressions[i].start, expressions[i].end)
       if (expression === plural.countExpression) {
         text += '{{count}}'
         continue
@@ -2123,7 +2096,7 @@ function buildPluralTemplate (
 
 /** The name of the plural helper a call expression calls (`plural(n, …)` → `plural`), or undefined. */
 function pluralHelperOf (expr: any): string | undefined {
-  return expr?.type === 'CallExpression' && expr.callee?.type === 'Identifier' ? expr.callee.value : undefined
+  return expr?.type === 'CallExpression' && expr.callee?.type === 'Identifier' ? expr.callee.name : undefined
 }
 
 /**
@@ -2156,31 +2129,31 @@ type UsedNames = Map<string, string>
  */
 function nameOfExpression (expr: any): string | null {
   switch (expr?.type) {
-    case 'Identifier': return expr.value
+    case 'Identifier': return expr.name
     case 'MemberExpression':
-      return !expr.computed && expr.property?.type === 'Identifier' ? expr.property.value : null
+      return !expr.computed && expr.property?.type === 'Identifier' ? expr.property.name : null
     case 'CallExpression': {
       const callee = expr.callee
-      const argument = () => nameOfExpression(expr.arguments?.[0]?.expression)
-      if (callee?.type === 'Identifier') return FORMATTER_RE.test(callee.value) ? argument() : callee.value
-      if (callee?.type !== 'MemberExpression' || callee.property?.type !== 'Identifier') return null
+      const argument = () => nameOfExpression(expr.arguments?.[0])
+      if (callee?.type === 'Identifier') return FORMATTER_RE.test(callee.name) ? argument() : callee.name
+      if (callee?.type !== 'MemberExpression' || callee.computed || callee.property?.type !== 'Identifier') return null
       const object = callee.object
-      const method = callee.property.value
-      if (object?.type === 'Identifier' && (/^[A-Z]/.test(object.value) || FORMATTER_NAMESPACE_RE.test(object.value))) return argument()
+      const method = callee.property.name
+      if (object?.type === 'Identifier' && (/^[A-Z]/.test(object.name) || FORMATTER_NAMESPACE_RE.test(object.name))) return argument()
       // `date.toLocaleDateString()`, `terms.map(…).join(', ')`: still the value it is called on
       if (STRING_METHODS.has(method) || ARRAY_METHODS.has(method)) return nameOfExpression(object)
       return method
     }
-    case 'BinaryExpression':
-      // `name || email` (swc types `||`, `&&`, `??` as a BinaryExpression), `i + 1`: the value meant; any other
-      // arithmetic is a new quantity (`segments * tokensPerSegment`), which no operand names
+    case 'LogicalExpression':
       if (LOGICAL_OPERATORS.has(expr.operator)) return nameOfExpression(expr.left)
-      if ((expr.operator === '+' || expr.operator === '-') && expr.right?.type === 'NumericLiteral') return nameOfExpression(expr.left)
       return null
-    case 'ParenthesisExpression':
-    case 'TsAsExpression':
-    case 'TsNonNullExpression':
-    case 'TsSatisfiesExpression': return nameOfExpression(expr.expression)
+    case 'BinaryExpression':
+      if ((expr.operator === '+' || expr.operator === '-') && expr.right?.type === 'Literal' && typeof expr.right.value === 'number') return nameOfExpression(expr.left)
+      return null
+    case 'ParenthesizedExpression':
+    case 'TSAsExpression':
+    case 'TSNonNullExpression':
+    case 'TSSatisfiesExpression': return nameOfExpression(expr.expression)
     default: return null
   }
 }
@@ -2192,10 +2165,10 @@ const T_OPTIONS = new Set(['count', 'context', 'ns', 'lng', 'lngs', 'defaultValu
 function specificNameOfExpression (expr: any): string | null {
   switch (expr?.type) {
     case 'MemberExpression': return nameOfExpression(expr.object)
-    case 'CallExpression': return nameOfExpression(expr.arguments?.[0]?.expression)
-    case 'ParenthesisExpression':
-    case 'TsAsExpression':
-    case 'TsNonNullExpression': return specificNameOfExpression(expr.expression)
+    case 'CallExpression': return nameOfExpression(expr.arguments?.[0])
+    case 'ParenthesizedExpression':
+    case 'TSAsExpression':
+    case 'TSNonNullExpression': return specificNameOfExpression(expr.expression)
     default: return null
   }
 }
@@ -2219,9 +2192,9 @@ function resolveExpressionName (
   content: string,
   usedNames: UsedNames
 ): { name: string, expression: string, reused?: boolean, texts?: Array<{ start: number, end: number, value: string }> } | null {
-  if (!expr?.span) return null
+  if (typeof expr?.start !== 'number') return null
 
-  const expression = content.slice(expr.span.start, expr.span.end)
+  const expression = content.slice(expr.start, expr.end)
   for (const [name, expr] of usedNames) {
     if (expr === expression) return { name, expression, reused: true }
   }
@@ -2237,7 +2210,7 @@ function resolveExpressionName (
   }
   usedNames.set(name, expression)
 
-  const texts = textsInValue(expr).map(t => ({ ...t, start: t.start - expr.span.start, end: t.end - expr.span.start }))
+  const texts = textsInValue(expr).map(t => ({ ...t, start: t.start - expr.start, end: t.end - expr.start }))
   return texts.length ? { name, expression, texts } : { name, expression }
 }
 
@@ -2246,18 +2219,18 @@ function resolveExpressionName (
  * (`` `Search ${name || 'items'}…` ``), translated on their own. Not a key, path or class name (`a.b`, `is-active`).
  */
 function textsInValue (expr: any, out: Array<{ start: number, end: number, value: string }> = []): Array<{ start: number, end: number, value: string }> {
-  if (!expr?.span) return out
-  if (expr.type === 'StringLiteral') {
+  if (typeof expr?.start !== 'number') return out
+  if (expr.type === 'Literal' && typeof expr.value === 'string') {
     const value = expr.value
     if (/\p{L}/u.test(value) && !/\p{Ll}\p{Lu}/u.test(value) && !/^[\w-]*[_./][\w./-]*$/.test(value) && !/^[a-z0-9]+(?:-[a-z0-9]+)+$/.test(value)) {
-      out.push({ start: expr.span.start, end: expr.span.end, value })
+      out.push({ start: expr.start, end: expr.end, value })
     }
   } else if (expr.type === 'ConditionalExpression') {
     textsInValue(expr.consequent, out)
     textsInValue(expr.alternate, out)
-  } else if (expr.type === 'BinaryExpression' && LOGICAL_OPERATORS.has(expr.operator)) {
+  } else if (expr.type === 'LogicalExpression' && LOGICAL_OPERATORS.has(expr.operator)) {
     textsInValue(expr.right, out)
-  } else if (expr.type === 'ParenthesisExpression') {
+  } else if (expr.type === 'ParenthesizedExpression') {
     textsInValue(expr.expression, out)
   }
   return out
@@ -2296,7 +2269,7 @@ function detectJSXInterpolation (
     for (const child of children) {
       if (child.type === 'JSXText') {
         currentRun.push(child)
-      } else if (child.type === 'JSXExpressionContainer' && (isSimpleJSXExpression(child.expression, (name, at) => declaredAt(elementNames.get(file) ?? [], name, at)) || child.expression?.type === 'StringLiteral')) {
+      } else if (child.type === 'JSXExpressionContainer' && (isSimpleJSXExpression(child.expression, (name, at) => declaredAt(elementNames.get(file) ?? [], name, at)) || (child.expression?.type === 'Literal' && typeof child.expression.value === 'string'))) {
         // a simple expression, or literal text such as {' '}
         currentRun.push(child)
       } else if (child.type === 'JSXExpressionContainer' && parsePluralExpression(child.expression, content)) {
@@ -2362,18 +2335,18 @@ function detectJSXInterpolation (
 
         for (const child of run) {
           if (child.type === 'JSXText') {
-            const raw = content.slice(child.span.start, child.span.end)
+            const raw = content.slice(child.start, child.end)
             const text = jsxTextValue(raw)
             transValue += text
             textOnly += text
             transContent += raw
             // whitespace with a line break is no child of the element at all
             if (text) childIndex++
-          } else if (child.type === 'JSXExpressionContainer' && child.expression?.type === 'StringLiteral') {
+          } else if (child.type === 'JSXExpressionContainer' && child.expression?.type === 'Literal' && typeof child.expression.value === 'string') {
             // {' '} and other literal text: part of the sentence, kept as written
             transValue += child.expression.value
             textOnly += child.expression.value
-            transContent += content.slice(child.span.start, child.span.end)
+            transContent += content.slice(child.start, child.end)
             childIndex++
           } else if (child.type === 'JSXExpressionContainer') {
             const info = resolveExpressionName(child.expression, content, usedNames)
@@ -2390,7 +2363,7 @@ function detectJSXInterpolation (
             transValue += `<${childIndex}>${innerText}</${childIndex}>`
             textOnly += innerText
             // Keep the original JSX element source for the <Trans> children
-            transContent += content.slice(child.span.start, child.span.end)
+            transContent += content.slice(child.start, child.end)
             childIndex++
           }
         }
@@ -2433,8 +2406,8 @@ function detectJSXInterpolation (
         let valid = true
 
         for (const child of run) {
-          if (child.type === 'JSXExpressionContainer' && child !== pluralChild && child.expression?.type !== 'StringLiteral') {
-            const exprText = content.slice(child.expression.span.start, child.expression.span.end)
+          if (child.type === 'JSXExpressionContainer' && child !== pluralChild && !(child.expression?.type === 'Literal' && typeof child.expression.value === 'string')) {
+            const exprText = content.slice(child.expression.start, child.expression.end)
             if (exprText === countExpr) {
               exprNameMap.set(child, 'count')
             } else {
@@ -2460,8 +2433,8 @@ function detectJSXInterpolation (
           let text = ''
           for (const child of run) {
             if (child.type === 'JSXText') {
-              text += jsxTextValue(content.slice(child.span.start, child.span.end))
-            } else if (child.expression?.type === 'StringLiteral') {
+              text += jsxTextValue(content.slice(child.start, child.end))
+            } else if (child.expression?.type === 'Literal' && typeof child.expression.value === 'string') {
               text += child.expression.value
             } else if (child === pluralChild) {
               const formText = form === 'zero'
@@ -2519,8 +2492,8 @@ function detectJSXInterpolation (
 
         for (const child of run) {
           if (child.type === 'JSXText') {
-            text += jsxTextValue(content.slice(child.span.start, child.span.end))
-          } else if (child.expression?.type === 'StringLiteral') {
+            text += jsxTextValue(content.slice(child.start, child.end))
+          } else if (child.expression?.type === 'Literal' && typeof child.expression.value === 'string') {
             text += child.expression.value
           } else {
             const info = resolveExpressionName(child.expression, content, usedNames)
@@ -2533,7 +2506,7 @@ function detectJSXInterpolation (
         if (!valid) continue
 
         const trimmed = text.trim()
-        const literalPiece = run.some(c => c.expression?.type === 'StringLiteral')
+        const literalPiece = run.some(c => c.expression?.type === 'Literal' && typeof c.expression.value === 'string')
         if (!trimmed || (interpolations.length === 0 && !literalPiece) || !hasWordsBesidePlaceholders(trimmed)) continue
 
         const [spanStart, spanEnd] = runSpan(run, content)
@@ -2567,7 +2540,7 @@ function detectJSXInterpolation (
 /** A run without the whitespace-only text, `{' '}` pieces and empty elements (`<hr />`, `<br />`) at its two ends. */
 function trimRun (run: any[]): any[] {
   const blank = (c: any) => (c.type === 'JSXText' && !c.value?.trim()) ||
-    (c.type === 'JSXExpressionContainer' && c.expression?.type === 'StringLiteral' && !c.expression.value.trim()) ||
+    (c.type === 'JSXExpressionContainer' && c.expression?.type === 'Literal' && typeof c.expression.value === 'string' && !c.expression.value.trim()) ||
     (c.type === 'JSXElement' && !c.children?.length)
   let start = 0
   let end = run.length
@@ -2580,14 +2553,14 @@ function trimRun (run: any[]): any[] {
 function runSpan (run: any[], content: string): [number, number] {
   const first = run[0]
   const last = run[run.length - 1]
-  let start = first.span.start
-  let end = last.span.end
+  let start = first.start
+  let end = last.end
   if (first.type === 'JSXText') {
-    const raw = content.slice(first.span.start, first.span.end)
+    const raw = content.slice(first.start, first.end)
     start += raw.length - raw.trimStart().length
   }
   if (last.type === 'JSXText') {
-    const raw = content.slice(last.span.start, last.span.end)
+    const raw = content.slice(last.start, last.end)
     end -= raw.length - raw.trimEnd().length
   }
   return [start, end]
@@ -2600,27 +2573,27 @@ function runSpan (run: any[], content: string): [number, number] {
 function isSimpleJSXExpression (expr: any, isElement: (name: string, offset: number) => boolean = () => false): boolean {
   if (!expr) return false
   // a variable that holds JSX, or `children`, is an element: in a t() value it would show as [object Object]
-  if (expr.type === 'Identifier') return expr.value !== 'children' && !isElement(expr.value, expr.span?.start ?? 0)
-  if (expr.type === 'MemberExpression' && !expr.computed && expr.property?.type === 'Identifier') return expr.property.value !== 'children'
+  if (expr.type === 'Identifier') return expr.name !== 'children' && !isElement(expr.name, expr.start ?? 0)
+  if (expr.type === 'MemberExpression' && !expr.computed && expr.property?.type === 'Identifier') return expr.property.name !== 'children'
   // A string or number made from one, inside a sentence as a placeholder (`up to {n.toLocaleString()} segments`,
   // `{Math.round(score * 100)}%`, `+ {total - shown} more`); any other call may return elements
-  if (expr.type === 'ParenthesisExpression') return isSimpleJSXExpression(expr.expression, isElement)
-  if (expr.type === 'NumericLiteral') return true
+  if (expr.type === 'ParenthesizedExpression') return isSimpleJSXExpression(expr.expression, isElement)
+  if (expr.type === 'Literal' && typeof expr.value === 'number') return true
   if (expr.type === 'BinaryExpression' && ARITHMETIC_OPERATORS.has(expr.operator)) {
     return isSimpleJSXExpression(expr.left, isElement) && isSimpleJSXExpression(expr.right, isElement)
   }
   // a choice between such values (`{young ? 3 : 2}`); a choice between strings is text of its own, which a
   // placeholder would leave untranslated
   if (expr.type === 'ConditionalExpression') {
-    return [expr.consequent, expr.alternate].every(b => b?.type !== 'StringLiteral' && b?.type !== 'TemplateLiteral' && isSimpleJSXExpression(b, isElement))
+    return [expr.consequent, expr.alternate].every(b => !(b?.type === 'Literal' && typeof b.value === 'string') && b?.type !== 'TemplateLiteral' && isSimpleJSXExpression(b, isElement))
   }
   // `format.date(x)`, `formatPrice(x)`: a formatter returns a string
-  if (expr.type === 'CallExpression' && expr.callee?.type === 'Identifier') return /^format[A-Z]/.test(expr.callee.value)
-  if (expr.type === 'CallExpression' && expr.callee?.type === 'MemberExpression' && expr.callee.property?.type === 'Identifier') {
+  if (expr.type === 'CallExpression' && expr.callee?.type === 'Identifier') return /^format[A-Z]/.test(expr.callee.name)
+  if (expr.type === 'CallExpression' && expr.callee?.type === 'MemberExpression' && !expr.callee.computed && expr.callee.property?.type === 'Identifier') {
     const object = expr.callee.object
-    const method = expr.callee.property.value
+    const method = expr.callee.property.name
     return STRING_METHODS.has(method) || /^format/.test(method) ||
-      (object?.type === 'Identifier' && (object.value === 'Math' || object.value === 'Number' || /^(?:format|formatter|fmt|intl)$/i.test(object.value)))
+      (object?.type === 'Identifier' && (object.name === 'Math' || object.name === 'Number' || /^(?:format|formatter|fmt|intl)$/i.test(object.name)))
   }
   return false
 }
@@ -2647,19 +2620,19 @@ const STRING_METHODS = new Set([
  */
 function isSimpleJSXElement (node: any): boolean {
   if (node.type !== 'JSXElement' || isIconElement(node)) return false
-  const namePart = node.opening?.name
+  const namePart = node.openingElement?.name
   if (!namePart) return false
   const children = node.children || []
   const textOnly = children.every((c: any) => c.type === 'JSXText')
   if (namePart.type === 'JSXMemberExpression') {
-    const name = `${namePart.object?.value ?? ''}.${namePart.property?.value ?? ''}`
+    const name = `${namePart.object?.name ?? ''}.${namePart.property?.name ?? ''}`
     return INLINE_COMPONENT_RE.test(name) && children.length > 0 && textOnly
   }
-  if (namePart.type !== 'Identifier') return false
-  const tagName: string = namePart.value
+  if (namePart.type !== 'JSXIdentifier') return false
+  const tagName: string = namePart.name
   if (tagName[0] !== tagName[0].toLowerCase()) return INLINE_COMPONENT_RE.test(tagName) && children.some((c: any) => c.value?.trim()) && textOnly
   // Self-closing elements are simple
-  if (node.opening?.selfClosing) return true
+  if (node.openingElement?.selfClosing) return true
   // Elements with only text children (or empty) are simple
   return children.length === 0 || textOnly
 }
@@ -2677,7 +2650,7 @@ function getJSXElementTextContent (node: any, content: string): string {
   const children = node.children || []
   return children
     .filter((c: any) => c.type === 'JSXText')
-    .map((c: any) => content.slice(c.span.start, c.span.end))
+    .map((c: any) => content.slice(c.start, c.end))
     .join('')
 }
 
@@ -2686,14 +2659,14 @@ function getJSXElementTextContent (node: any, content: string): string {
  * (already instrumented content).
  */
 function isTransComponent (node: any, transComponents: readonly string[] = []): boolean {
-  const opening = node.opening
+  const opening = node.openingElement
   if (!opening) return false
   const name = opening.name
   // react-i18next's own: Trans, IcuTrans and their WithoutContext variants for Server Components
-  if (name?.type === 'Identifier') return TRANS_RE.test(name.value) || transComponents.includes(name.value)
-  if (name?.type === 'JSXMemberExpression' && name.property?.type === 'Identifier') {
-    const object = name.object?.type === 'Identifier' ? name.object.value : ''
-    return TRANS_RE.test(name.property.value) || transComponents.includes(`${object}.${name.property.value}`)
+  if (name?.type === 'JSXIdentifier') return TRANS_RE.test(name.name) || transComponents.includes(name.name)
+  if (name?.type === 'JSXMemberExpression' && name.property?.type === 'JSXIdentifier') {
+    const object = name.object?.type === 'JSXIdentifier' ? name.object.name : ''
+    return TRANS_RE.test(name.property.name) || transComponents.includes(`${object}.${name.property.name}`)
   }
   return false
 }
@@ -2705,11 +2678,11 @@ const TRANS_RE = /^(?:Icu)?Trans(?:WithoutContext)?$/
  * (`<Icon>delete</Icon>`, `<span className='material-icons'>search</span>`) that a translation would break.
  */
 function isIconElement (node: any): boolean {
-  const name = node.opening?.name
-  const tag = name?.type === 'Identifier' ? name.value : name?.type === 'JSXMemberExpression' ? name.property?.value : ''
+  const name = node.openingElement?.name
+  const tag = name?.type === 'JSXIdentifier' ? name.name : name?.type === 'JSXMemberExpression' ? name.property?.name : ''
   if (/Icon$/.test(tag ?? '')) return true
-  return (node.opening?.attributes ?? []).some((a: any) =>
-    a.name?.value === 'className' && a.value?.type === 'StringLiteral' && /\bmaterial-(?:icons|symbols)/.test(a.value.value))
+  return (node.openingElement?.attributes ?? []).some((a: any) =>
+    a.name?.name === 'className' && a.value?.type === 'Literal' && typeof a.value.value === 'string' && /\bmaterial-(?:icons|symbols)/.test(a.value.value))
 }
 
 // ─── Plural conditional pattern detection ────────────────────────────────────
@@ -2720,11 +2693,11 @@ function isIconElement (node: any): boolean {
  */
 function extractStaticText (node: any): string | null {
   if (!node) return null
-  if (node.type === 'StringLiteral') return node.value
+  if (node.type === 'Literal' && typeof node.value === 'string') return node.value
   if (node.type === 'TemplateLiteral') {
     const quasis = node.quasis
     if (quasis?.length === 1 && (!node.expressions || node.expressions.length === 0)) {
-      return quasis[0].cooked ?? quasis[0].raw ?? null
+      return quasis[0].value?.cooked ?? quasis[0].value?.raw ?? null
     }
   }
   return null
@@ -2749,10 +2722,10 @@ function extractTextWithCount (node: any, countIdentifier: string, content: stri
 
     let text = ''
     for (let i = 0; i < quasis.length; i++) {
-      text += quasis[i].cooked ?? quasis[i].raw ?? ''
+      text += quasis[i].value?.cooked ?? quasis[i].value?.raw ?? ''
       if (i < expressions.length) {
         const expr = expressions[i]
-        const exprText = content.slice(expr.span.start, expr.span.end)
+        const exprText = content.slice(expr.start, expr.end)
         if (exprText === countIdentifier) {
           text += '{{count}}'
         } else {
@@ -2778,18 +2751,18 @@ function parseCountTest (test: any, content: string): { identifier: string, valu
   let identSide: any
   let numSide: any
 
-  if (test.left?.type === 'NumericLiteral') {
+  if (test.left?.type === 'Literal' && typeof test.left.value === 'number') {
     numSide = test.left
     identSide = test.right
-  } else if (test.right?.type === 'NumericLiteral') {
+  } else if (test.right?.type === 'Literal' && typeof test.right.value === 'number') {
     numSide = test.right
     identSide = test.left
   } else {
     return null
   }
 
-  if (!identSide?.span) return null
-  const identifier = content.slice(identSide.span.start, identSide.span.end)
+  if (typeof identSide?.start !== 'number') return null
+  const identifier = content.slice(identSide.start, identSide.end)
 
   return { identifier, value: numSide.value }
 }
@@ -2826,8 +2799,8 @@ function detectPluralPatterns (
     const plural = parsePluralExpression(node, content)
     if (plural) {
       // Use the "other" form as the candidate content (with {{count}})
-      const spanStart = node.span.start
-      const spanEnd = node.span.end
+      const spanStart = node.start
+      const spanEnd = node.end
 
       // Skip if this ternary is already covered by a wider candidate
       // (e.g. a JSX sibling run that merged surrounding text with this plural)
@@ -2903,14 +2876,14 @@ function tryParsePluralCall (
 ): { countExpression: string, zero?: string, one: string, other: string, interpolations?: Array<{ name: string, expression: string }> } | null {
   const callee = node.callee
   const name = callee?.type === 'Identifier'
-    ? callee.value
-    : callee?.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier' ? callee.property.value : null
+    ? callee.name
+    : callee?.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier' ? callee.property.name : null
   if (!name || !PLURAL_HELPER_RE.test(name)) return null
 
-  const [count, one, other] = (node.arguments ?? []).map((a: any) => a?.spread ? null : a?.expression)
-  if (!count?.span || !one || !other || count.type === 'StringLiteral' || count.type === 'TemplateLiteral') return null
+  const [count, one, other] = (node.arguments ?? []).map((a: any) => a?.type === 'SpreadElement' ? null : a)
+  if (typeof count?.start !== 'number' || !one || !other || (count.type === 'Literal' && typeof count.value === 'string') || count.type === 'TemplateLiteral') return null
 
-  const countExpression = content.slice(count.span.start, count.span.end)
+  const countExpression = content.slice(count.start, count.end)
   // A form's other expressions become placeholders, named once for both forms (`showing ${shown} of # user`)
   const usedNames: UsedNames = new Map()
   const interpolations: Array<{ name: string, expression: string }> = []
@@ -2920,10 +2893,10 @@ function tryParsePluralCall (
     if (form?.type !== 'TemplateLiteral') return null
     let result = ''
     for (let i = 0; i < form.quasis.length; i++) {
-      result += form.quasis[i].cooked ?? form.quasis[i].raw ?? ''
+      result += form.quasis[i].value?.cooked ?? form.quasis[i].value?.raw ?? ''
       const expr = form.expressions?.[i]
       if (!expr) continue
-      if (content.slice(expr.span.start, expr.span.end) === countExpression) {
+      if (content.slice(expr.start, expr.end) === countExpression) {
         result += '{{count}}'
         continue
       }
@@ -3049,7 +3022,7 @@ function isPlainValue (expr: any): boolean {
 }
 
 /** Nodes whose statements are a list, where one more statement can go before another. */
-const STATEMENT_LISTS = new Set(['FunctionBody', 'BlockStatement', 'Module', 'Script', 'SwitchCase'])
+const STATEMENT_LISTS = new Set(['BlockStatement', 'Program', 'SwitchCase'])
 
 /**
  * Callees whose object argument holds the user's settings, so a language property there is the app's
@@ -3063,73 +3036,48 @@ const SETTINGS_CALLEE_RE = /settings|preferences|prefs|profile|user|account|stat
  * Walks the AST looking for call expressions that appear to change the
  * application language.  Detected sites will later be augmented with an
  * `i18n.changeLanguage()` call by the transformer.
- *
- * Recognised patterns:
- *
- * 1. Object-property setters:
- *    `updateSettings({ language: lang.code })`
- *    `setState({ locale: selectedLng })`
- *
- * 2. Direct setters:
- *    `setLanguage(code)`
- *    `setLocale(lng)`
- *    `changeLanguage(selectedLng)`
- *
- * Only a call that is a statement of its own in a block or an arrow function's expression body: the
- * injected call goes before it, which would change any other place (`const x = setLocale(l)`,
- * `return save({ locale })`, `if (ok) setLocale(l)`).
  */
 function detectLanguageChangeSites (
-  node: any,
+  ast: any,
   content: string,
-  sites: LanguageChangeSite[],
-  parent?: any,
-  grandparent?: any
+  sites: LanguageChangeSite[]
 ): void {
-  if (!node) return
+  if (!ast) return
+  walkAst(ast, {
+    CallExpression (node: any, ctx) {
+      if (typeof node.start !== 'number') return
+      const ancestors = ctx.ancestors()
+      const parent = ctx.parent
+      const grandparent = ancestors[ancestors.length - 2]
+      const standsAlone = (parent?.type === 'ExpressionStatement' && parent.expression === node &&
+          STATEMENT_LISTS.has(grandparent?.type as string)) ||
+        (parent?.type === 'ArrowFunctionExpression' && parent.body === node)
+      if (!standsAlone) return
 
-  const standsAlone = (parent?.type === 'ExpressionStatement' && parent.expression === node &&
-      STATEMENT_LISTS.has(grandparent?.type)) ||
-    (parent?.type === 'ArrowFunctionExpression' && parent.body === node)
-  if (node.type === 'CallExpression' && node.span && standsAlone) {
-    const detected = tryParseLanguageChangeCall(node, content)
-    if (detected) {
-      // Check if changeLanguage() already exists nearby (e.g. same arrow body)
-      const lookbackStart = Math.max(0, detected.callStart - 200)
-      const nearbyBefore = content.slice(lookbackStart, detected.callStart)
-      if (nearbyBefore.includes('changeLanguage')) {
-        // Already instrumented — skip this site
-      } else {
-        // Compute 1-based line and 0-based column from offset
-        let line = 1
-        let lastNewline = -1
-        for (let i = 0; i < detected.callStart && i < content.length; i++) {
-          if (content[i] === '\n') {
-            line++
-            lastNewline = i
+      const detected = tryParseLanguageChangeCall(node, content)
+      if (detected) {
+        // Check if changeLanguage() already exists nearby (e.g. same arrow body)
+        const lookbackStart = Math.max(0, detected.callStart - 200)
+        const nearbyBefore = content.slice(lookbackStart, detected.callStart)
+        if (!nearbyBefore.includes('changeLanguage')) {
+          // Compute 1-based line and 0-based column from offset
+          let line = 1
+          let lastNewline = -1
+          for (let i = 0; i < detected.callStart && i < content.length; i++) {
+            if (content[i] === '\n') {
+              line++
+              lastNewline = i
+            }
           }
+          sites.push({
+            ...detected,
+            line,
+            column: detected.callStart - lastNewline - 1
+          })
         }
-        sites.push({
-          ...detected,
-          line,
-          column: detected.callStart - lastNewline - 1
-        })
-      }
-      // Don't return — keep recursing for nested calls
-    }
-  }
-
-  // Recurse into children
-  for (const key in node) {
-    const value = node[key]
-    if (value && typeof value === 'object') {
-      if (Array.isArray(value)) {
-        value.forEach(item => detectLanguageChangeSites(item, content, sites, node, parent))
-      } else {
-        detectLanguageChangeSites(value, content, sites, node, parent)
       }
     }
-  }
+  })
 }
 
 /**
@@ -3145,57 +3093,47 @@ function findPluralHelperImports (ast: any, content: string, names: Set<string>)
     // specifier and a comma, so such an import stays
     const named = specifiers.every((spec: any) => spec.type === 'ImportSpecifier')
     specifiers.forEach((spec: any, i: number) => {
-      const name = spec.local?.value
+      const name = spec.local?.name
       if (!names.has(name) || (!named && specifiers.length > 1)) return
       let [removeStart, removeEnd] = specifiers.length === 1
-        ? [decl.span.start, decl.span.end]
+        ? [decl.start, decl.end]
         : i < specifiers.length - 1
-          ? [spec.span.start, specifiers[i + 1].span.start]
-          : [specifiers[i - 1].span.end, spec.span.end]
+          ? [spec.start, specifiers[i + 1].start]
+          : [specifiers[i - 1].end, spec.end]
       if (specifiers.length === 1) removeEnd += /^\r?\n/.exec(content.slice(removeEnd))?.[0].length ?? 0
       found.push({ name, references: 0, removeStart, removeEnd })
     })
   }
-  const count = (node: any): void => {
-    if (!node || typeof node !== 'object') return
-    if (node.type === 'ImportDeclaration') return
-    if (node.type === 'Identifier') {
-      const helper = found.find(h => h.name === node.value)
+  walkAst(ast, {
+    ImportDeclaration (_node, ctx) { ctx.skip() },
+    Identifier (node: any) {
+      const helper = found.find(h => h.name === node.name)
       if (helper) helper.references++
     }
-    for (const key in node) {
-      const value = node[key]
-      if (Array.isArray(value)) value.forEach(count)
-      else if (value && typeof value === 'object') count(value)
-    }
-  }
-  count(ast)
+  })
   return found
 }
 
 /** The `useMemo`/`useCallback` calls with a callback and a dependency array (see `MemoHookSpan`). */
-function collectMemoHooks (node: any, hooks: MemoHookSpan[]): void {
-  if (!node || typeof node !== 'object') return
-  if (node.type === 'CallExpression' && ['useMemo', 'useCallback'].includes(getCalleeName(node.callee) ?? '')) {
-    const [callback, deps] = (node.arguments ?? []).map((a: any) => a?.expression)
-    if (callback?.span && deps?.type === 'ArrayExpression' && deps.span) {
-      const elements = (deps.elements ?? []).filter(Boolean).map((e: any) => e.expression)
-      hooks.push({
-        callbackStart: callback.span.start,
-        callbackEnd: callback.span.end,
-        insertAt: elements.length ? elements[elements.length - 1].span.end : deps.span.start + 1,
-        hasDeps: elements.length > 0,
-        hasT: elements.some((e: any) => e.type === 'Identifier' && e.value === 't')
-      })
+function collectMemoHooks (ast: any, hooks: MemoHookSpan[]): void {
+  if (!ast || typeof ast !== 'object') return
+  walkAst(ast, {
+    CallExpression (node: any) {
+      if (['useMemo', 'useCallback'].includes(getCalleeName(node.callee) ?? '')) {
+        const [callback, deps] = node.arguments ?? []
+        if (typeof callback?.start === 'number' && deps?.type === 'ArrayExpression' && typeof deps.start === 'number') {
+          const elements = (deps.elements ?? []).filter((e: any) => e && e.type !== 'SpreadElement')
+          hooks.push({
+            callbackStart: callback.start,
+            callbackEnd: callback.end,
+            insertAt: elements.length ? elements[elements.length - 1].end : deps.start + 1,
+            hasDeps: elements.length > 0,
+            hasT: elements.some((e: any) => e.type === 'Identifier' && e.name === 't')
+          })
+        }
+      }
     }
-  }
-  for (const key in node) {
-    const value = node[key]
-    if (value && typeof value === 'object') {
-      if (Array.isArray(value)) value.forEach(item => collectMemoHooks(item, hooks))
-      else collectMemoHooks(value, hooks)
-    }
-  }
+  })
 }
 
 /**
@@ -3213,51 +3151,50 @@ function tryParseLanguageChangeCall (
 
   // Skip calls that are already i18next API calls (e.g. i18n.changeLanguage())
   if (node.callee?.type === 'MemberExpression' && node.callee.object?.type === 'Identifier') {
-    const objName = node.callee.object.value
+    const objName = node.callee.object.name
     if (objName === 'i18n' || objName === 'i18next') return null
   }
 
   // ── Pattern 1: direct setter, setLanguage(expr), changeLocale(expr) etc. ──
   if (calleeName && LANGUAGE_SETTER_RE.test(calleeName)) {
-    const firstArg = node.arguments[0]?.expression
-    if (firstArg?.span && isPlainValue(firstArg)) {
-      const langExpr = content.slice(firstArg.span.start, firstArg.span.end)
+    const firstArg = node.arguments[0]
+    if (typeof firstArg?.start === 'number' && isPlainValue(firstArg)) {
+      const langExpr = content.slice(firstArg.start, firstArg.end)
       // Skip if the argument is already an i18next.changeLanguage call
       if (langExpr.includes('changeLanguage')) return null
       return {
         languageExpression: langExpr,
-        callStart: node.span.start,
-        callEnd: node.span.end
+        callStart: node.start,
+        callEnd: node.end
       }
     }
   }
 
   // ── Pattern 2: object with language property, updateSettings({ language: expr }) ──
   if (!calleeName || /^use[A-Z]/.test(calleeName) || !SETTINGS_CALLEE_RE.test(calleeName)) return null
-  for (const arg of node.arguments) {
-    const expr = arg.expression ?? arg
+  for (const expr of node.arguments) {
     if (expr?.type !== 'ObjectExpression') continue
     if (!Array.isArray(expr.properties)) continue
 
     for (const prop of expr.properties) {
-      if (prop.type !== 'KeyValueProperty') continue
-      const keyName = (prop.key?.type === 'Identifier' && prop.key.value) ||
-                      (prop.key?.type === 'StringLiteral' && prop.key.value)
+      if (prop.type !== 'Property' || prop.computed) continue
+      const keyName = (prop.key?.type === 'Identifier' && prop.key.name) ||
+                      (prop.key?.type === 'Literal' && typeof prop.key.value === 'string' && prop.key.value)
       if (typeof keyName !== 'string') continue
       if (!LANGUAGE_PROP_NAMES.has(keyName.toLowerCase())) continue
 
       // Found a language property — extract the value expression
       const valNode = prop.value
-      if (valNode?.span) {
-        const langExpr = content.slice(valNode.span.start, valNode.span.end)
+      if (typeof valNode?.start === 'number') {
+        const langExpr = content.slice(valNode.start, valNode.end)
         // Skip if value is a static string (e.g. `{ language: 'en' }` in a config), or not a plain value
-        if (valNode.type === 'StringLiteral' || !isPlainValue(valNode)) continue
+        if ((valNode.type === 'Literal' && typeof valNode.value === 'string') || !isPlainValue(valNode)) continue
         // Skip if already contains changeLanguage
         if (langExpr.includes('changeLanguage')) continue
         return {
           languageExpression: langExpr,
-          callStart: node.span.start,
-          callEnd: node.span.end
+          callStart: node.start,
+          callEnd: node.end
         }
       }
     }
@@ -3273,9 +3210,9 @@ function tryParseLanguageChangeCall (
  */
 function getCalleeName (callee: any): string | null {
   if (!callee) return null
-  if (callee.type === 'Identifier') return callee.value
+  if (callee.type === 'Identifier') return callee.name
   if (callee.type === 'MemberExpression' && !callee.computed && callee.property?.type === 'Identifier') {
-    return callee.property.value
+    return callee.property.name
   }
   return null
 }

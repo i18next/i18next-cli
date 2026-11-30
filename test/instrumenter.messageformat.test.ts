@@ -5,7 +5,7 @@ import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { mkdtemp, rm, readFile } from 'node:fs/promises'
-import { parse } from '@swc/core'
+import { parseSync } from '@swc-next/core'
 import { normalizePath } from './utils/path'
 import { loadMessageAnalyzer } from '../src/utils/message-format'
 import { findExistingI18nInitFile } from '../src/instrumenter/index'
@@ -59,7 +59,7 @@ describe('instrument with messageFormat icu / mf2', () => {
     await writeExtractedKeys(results.files.flatMap(f => f.candidates), config, 'translation', silentLogger)
     const src = await readFile(join(tempDir, 'src', 'Tasks.tsx'), 'utf-8')
     const translations = JSON.parse(await readFile(join(tempDir, 'locales', 'en', 'translation.json'), 'utf-8'))
-    await expect(parse(src, { syntax: 'typescript', tsx: true })).resolves.toBeDefined()
+    expect(() => parseSync(src, { lang: 'tsx' })).not.toThrow()
     // every written value is a valid message in the chosen format
     const analyze = await loadMessageAnalyzer(messageFormat)
     for (const value of Object.values(translations)) expect(() => analyze(value as string)).not.toThrow()

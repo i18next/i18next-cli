@@ -5,7 +5,7 @@ import { createSpinnerLike } from './utils/wrap-ora.js'
 import { styleText } from 'node:util'
 import { mkdir, readFile, writeFile, access } from 'node:fs/promises'
 import { basename, extname, resolve, dirname, join, relative } from 'node:path'
-import { transform } from '@swc/core'
+import { transformSync } from '@swc-next/core'
 import type { I18nextToolkitConfig, Logger } from './types.js'
 import { getOutputPath } from './utils/file-utils.js'
 import { JsonParser, JsonObjectNode } from '@croct/json5-parser'
@@ -43,16 +43,15 @@ async function loadFile (file: string) {
   if (['.ts', '.mts', '.cts', '.js', '.mjs', '.cjs'].includes(ext)) {
     const content = await readFile(file, 'utf-8')
 
-    const { code } = await transform(content, {
+    const { code } = transformSync(content, {
       filename: file,
-      jsc: {
-        parser: {
-          syntax: 'typescript',
-        },
-        target: 'es2018'
+      parser: {
+        lang: 'ts',
+        sourceType: 'module',
       },
-      module: {
-        type: 'commonjs'
+      transformer: {
+        target: 'es2018',
+        module: 'commonjs',
       }
     })
 

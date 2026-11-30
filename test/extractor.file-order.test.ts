@@ -102,7 +102,7 @@ describe('extractor: file order and extraction-site prescreen', () => {
     const plugin: Plugin = {
       name: 'const-keys',
       onVisitNode (node: any, ctx) {
-        if (node.type === 'StringLiteral') ctx.addKey({ key: node.value })
+        if (node.type === 'Literal' && typeof node.value === 'string') ctx.addKey({ key: node.value })
       },
     }
 

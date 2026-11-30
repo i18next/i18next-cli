@@ -1,6 +1,6 @@
 import { vol } from 'memfs'
 import { vi, describe, it, expect, beforeEach, type Mock } from 'vitest'
-import type { Expression } from '@swc/core'
+import type { Expression } from '@swc-next/core'
 import { findKeys } from '../src/index'
 import type { I18nextToolkitConfig, Plugin, PluginContext } from '../src/index'
 import type { ScopeInfo } from '../src/types'
@@ -134,7 +134,7 @@ describe('extractor.findKeys', () => {
       onVisitNode: (node, context) => {
         const expression = node as Expression
 
-        if (expression.type === 'CallExpression' && expression.callee.type === 'Identifier' && expression.callee.value === 't') {
+        if (expression.type === 'CallExpression' && expression.callee.type === 'Identifier' && expression.callee.name === 't') {
           capturedContext = context
           capturedScopeInfo = context.getVarFromScope('t')
         }

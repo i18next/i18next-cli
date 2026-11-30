@@ -4,8 +4,7 @@ import { extract, findKeys } from '../src/index'
 import type { I18nextToolkitConfig } from '../src/index'
 import { pathEndsWith } from './utils/path'
 import { resolve } from 'path'
-import { parse } from '@swc/core'
-import { normalizeSpansToCharIndices } from '../src/extractor/parsers/ast-utils'
+import { normalizeSpansToCharIndices, parseCodeSync } from '../src/extractor/parsers/ast-utils'
 
 vi.mock('fs/promises', async () => {
   const memfs = await vi.importActual<typeof import('memfs')>('memfs')
@@ -120,10 +119,10 @@ i18next.t('key')
     ['a no-break space', '\u00A0'],
   ])('spans point at the code in a file with %s', async (_, head) => {
     const code = head + 'const a = "Grüße"\nconst b = \'https://x\'\n'
-    const ast = await parse(code, { syntax: 'typescript', tsx: true })
+    const ast = parseCodeSync(code, { lang: 'tsx' }).program
     normalizeSpansToCharIndices(ast, code)
     const items = (ast.body as any[]).map(d => d.declarations[0].init)
-    expect(items.map(n => code.slice(n.span.start, n.span.end))).toEqual(items.map(n => n.raw))
+    expect(items.map(n => code.slice(n.start, n.end))).toEqual(items.map(n => n.raw))
   })
 
   it.each([

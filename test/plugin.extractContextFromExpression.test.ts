@@ -1,6 +1,6 @@
 import { vol } from 'memfs'
 import { vi, describe, it, expect, beforeEach } from 'vitest'
-import type { Expression } from '@swc/core'
+import type { Expression } from '@swc-next/core'
 import { findKeys } from '../src/index'
 import type { I18nextToolkitConfig, Plugin, Logger } from '../src/types'
 
@@ -37,10 +37,10 @@ describe('plugin system: extractContextFromExpression', () => {
 
         // Handle conditional expressions (ternary operators)
         if (expression.type === 'ConditionalExpression') {
-          if (expression.consequent.type === 'StringLiteral') {
+          if (expression.consequent.type === 'Literal' && typeof expression.consequent.value === 'string') {
             contexts.push(expression.consequent.value)
           }
-          if (expression.alternate.type === 'StringLiteral') {
+          if (expression.alternate.type === 'Literal' && typeof expression.alternate.value === 'string') {
             contexts.push(expression.alternate.value)
           }
         }
@@ -87,9 +87,9 @@ describe('plugin system: extractContextFromExpression', () => {
         const contexts: string[] = []
 
         if (expression.type === 'TemplateLiteral') {
-          const joins = expression.quasis.map(quasi => quasi.cooked)
+          const joins = expression.quasis.map(quasi => quasi.value.cooked)
           const parts = expression.expressions.map(expr =>
-            expr.type === 'Identifier' ? expr.value : 'unknown'
+            expr.type === 'Identifier' ? expr.name : 'unknown'
           )
 
           if (parts.length > 0) {
@@ -139,10 +139,10 @@ describe('plugin system: extractContextFromExpression', () => {
       extractContextFromExpression: (expression: Expression) => {
         if (expression.type === 'ConditionalExpression') {
           const contexts: string[] = []
-          if (expression.consequent.type === 'StringLiteral') {
+          if (expression.consequent.type === 'Literal' && typeof expression.consequent.value === 'string') {
             contexts.push(expression.consequent.value)
           }
-          if (expression.alternate.type === 'StringLiteral') {
+          if (expression.alternate.type === 'Literal' && typeof expression.alternate.value === 'string') {
             contexts.push(expression.alternate.value)
           }
           return contexts
@@ -236,10 +236,10 @@ describe('plugin system: extractContextFromExpression', () => {
 
         if (expression.type === 'ConditionalExpression') {
           const contexts: string[] = []
-          if (expression.consequent.type === 'StringLiteral') {
+          if (expression.consequent.type === 'Literal' && typeof expression.consequent.value === 'string') {
             contexts.push(expression.consequent.value)
           }
-          if (expression.alternate.type === 'StringLiteral') {
+          if (expression.alternate.type === 'Literal' && typeof expression.alternate.value === 'string') {
             contexts.push(expression.alternate.value)
           }
           return contexts
@@ -290,14 +290,14 @@ describe('plugin system: extractContextFromExpression', () => {
         const extractFromMemberExpression = (expr: Expression) => {
           if (expr.type === 'MemberExpression' &&
               expr.object.type === 'Identifier' &&
-              expr.object.value === 'CONTEXTS' &&
+              expr.object.name === 'CONTEXTS' &&
               expr.property.type === 'Identifier') {
             const contextMap: Record<string, string> = {
               ADMIN: 'admin',
               USER: 'user',
               GUEST: 'guest'
             }
-            const propName = expr.property.value
+            const propName = expr.property.name
             if (propName in contextMap) {
               contexts.push(contextMap[propName])
             }

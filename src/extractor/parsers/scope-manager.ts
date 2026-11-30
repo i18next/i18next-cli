@@ -1,13 +1,14 @@
+import { walk } from '@swc-next/core'
 import type {
   Expression,
   MemberExpression,
   VariableDeclarator,
   CallExpression,
   TemplateLiteral,
-  TsAsExpression,
-  TsConstAssertion,
-  TsSatisfiesExpression
-} from '@swc/core'
+  TSAsExpression,
+  TSSatisfiesExpression,
+  SpreadElement
+} from '@swc-next/core'
 import type { ScopeInfo, UseTranslationHookConfig, I18nextToolkitConfig } from '../../types.js'
 import { getObjectPropValue } from './ast-utils.js'
 import { ValueTable } from './expression-resolver.js'
@@ -54,14 +55,13 @@ export class ScopeManager {
    * underlying expression node.
    */
   private static unwrapTsExpression (
-    node: TsConstAssertion | TsAsExpression | TsSatisfiesExpression | Expression
+    node: TSAsExpression | TSSatisfiesExpression | Expression
   ): Expression {
     if (!node) return node
     switch (node.type) {
-      case 'TsConstAssertion':
-      case 'TsAsExpression':
-      case 'TsSatisfiesExpression':
-      case 'ParenthesisExpression': // `useTranslation(('ns'))` (#295)
+      case 'TSAsExpression':
+      case 'TSSatisfiesExpression':
+      case 'ParenthesizedExpression': // `useTranslation(('ns'))` (#295)
         return ScopeManager.unwrapTsExpression(node.expression)
       default:
         return node
@@ -80,7 +80,7 @@ export class ScopeManager {
 
       const tsType = rawTypeAnn.typeAnnotation
 
-      if (tsType?.type === 'TsLiteralType' && tsType.literal?.type === 'StringLiteral') {
+      if (tsType?.type === 'TSLiteralType' && tsType.literal?.type === 'Literal' && typeof tsType.literal.value === 'string') {
         return tsType.literal.value
       }
     }
@@ -253,17 +253,17 @@ export class ScopeManager {
       return undefined
     }
 
-    const map = this.simpleConstantObjects.get(node.object.value) ?? this.sharedConstantObjects.get(node.object.value)
+    const map = this.simpleConstantObjects.get(node.object.name) ?? this.sharedConstantObjects.get(node.object.name)
     if (!map) {
       return undefined
     }
 
     const prop = node.property
-    if (prop.type === 'Identifier') {
-      return map[prop.value]
+    if (!node.computed && prop.type === 'Identifier') {
+      return map[prop.name]
     }
-    if (prop.type === 'Computed' && prop.expression.type === 'StringLiteral') {
-      return map[prop.expression.value]
+    if (node.computed && prop.type === 'Literal' && typeof prop.value === 'string') {
+      return map[prop.value]
     }
 
     return undefined
@@ -289,45 +289,45 @@ export class ScopeManager {
     // back to the variable's type annotation when the init is not a string literal.
     if (node.id.type === 'Identifier') {
       const unwrapped = ScopeManager.unwrapTsExpression(init)
-      if (unwrapped?.type === 'StringLiteral') {
-        this.simpleConstants.set(node.id.value, unwrapped.value)
-        this.sharedConstants.set(node.id.value, unwrapped.value)
+      if (unwrapped?.type === 'Literal' && typeof unwrapped.value === 'string') {
+        this.simpleConstants.set(node.id.name, unwrapped.value)
+        this.sharedConstants.set(node.id.name, unwrapped.value)
       } else if (unwrapped?.type === 'ObjectExpression' && Array.isArray(unwrapped.properties)) {
         const map: Record<string, string> = {}
         for (const p of unwrapped.properties) {
-          if (p.type !== 'KeyValueProperty') {
+          if (p.type !== 'Property' || p.computed) {
             continue
           }
           const keyName = p.key.type === 'Identifier'
-            ? p.key.value
-            : p.key.type === 'StringLiteral'
-              ? p.key.value
-              : undefined
+            ? p.key.name
+            : (p.key.type === 'Literal' && typeof p.key.value === 'string')
+                ? p.key.value
+                : undefined
           if (!keyName) {
             continue
           }
-          const val = ScopeManager.unwrapTsExpression(p.value)
-          if (val?.type === 'StringLiteral') {
+          const val = ScopeManager.unwrapTsExpression(p.value as Expression)
+          if (val?.type === 'Literal' && typeof val.value === 'string') {
             map[keyName] = val.value
           }
         }
         if (Object.keys(map).length > 0) {
-          this.simpleConstantObjects.set(node.id.value, map)
-          this.sharedConstantObjects.set(node.id.value, map)
+          this.simpleConstantObjects.set(node.id.name, map)
+          this.sharedConstantObjects.set(node.id.name, map)
         }
       } else if (unwrapped?.type === 'ArrayExpression') {
         const arr = unwrapped.elements
-          .map((el: any) => ScopeManager.unwrapTsExpression(el?.expression))
-          .filter((e: any) => e?.type === 'StringLiteral')
-          .map((e: any) => e.value as string)
+          .map((el) => el && el.type !== 'SpreadElement' ? ScopeManager.unwrapTsExpression(el) : undefined)
+          .filter((e): e is Extract<Expression, { type: 'Literal' }> & { value: string } => e?.type === 'Literal' && typeof e.value === 'string')
+          .map((e) => e.value)
         if (arr.length > 0 && arr.length === unwrapped.elements.length) {
-          this.simpleConstantArrays.set(node.id.value, arr)
+          this.simpleConstantArrays.set(node.id.name, arr)
         }
       } else {
         const fromType = ScopeManager.extractStringFromTypeAnnotation(node)
         if (fromType !== undefined) {
-          this.simpleConstants.set(node.id.value, fromType)
-          this.sharedConstants.set(node.id.value, fromType)
+          this.simpleConstants.set(node.id.name, fromType)
+          this.sharedConstants.set(node.id.name, fromType)
         }
       }
       // continue processing; still may be a useTranslation/getFixedT call below
@@ -340,7 +340,7 @@ export class ScopeManager {
     if (node.id.type === 'Identifier') {
       const wrapped = this.resolveDelegatingWrapperScope(init)
       if (wrapped) {
-        this.setVarInScope(node.id.value, wrapped)
+        this.setVarInScope(node.id.name, wrapped)
         return
       }
     }
@@ -371,7 +371,7 @@ export class ScopeManager {
 
     // Handle: const { t } = useTranslation(...)
     if (callee.type === 'Identifier') {
-      const hookConfig = this.getUseTranslationConfig(callee.value)
+      const hookConfig = this.getUseTranslationConfig(callee.name)
       if (hookConfig) {
         this.handleUseTranslationDeclarator(node, callExpr, hookConfig)
         // ALSO store in the legacy scope for comment parsing compatibility
@@ -383,11 +383,11 @@ export class ScopeManager {
     // Handle: const t = getFixedT(...) where getFixedT is a previously declared variable
     // (e.g., `const { getFixedT } = useTranslate('helloservice')`)
     if (callee.type === 'Identifier') {
-      const sourceScope = this.getVarFromScope(callee.value)
+      const sourceScope = this.getVarFromScope(callee.name)
       if (sourceScope) {
         // Propagate the source scope (keyPrefix/defaultNs) and augment it with
         // arguments passed to this call (e.g., namespace argument).
-        this.handleGetFixedTFromVariableDeclarator(node, callExpr, callee.value)
+        this.handleGetFixedTFromVariableDeclarator(node, callExpr, callee.name)
         return
       }
     }
@@ -395,8 +395,9 @@ export class ScopeManager {
     // Handle: const t = i18next.getFixedT(...)
     if (
       callee.type === 'MemberExpression' &&
+      !callee.computed &&
       callee.property.type === 'Identifier' &&
-      callee.property.value === 'getFixedT'
+      callee.property.name === 'getFixedT'
     ) {
       this.handleGetFixedTDeclarator(node, callExpr)
     }
@@ -416,28 +417,26 @@ export class ScopeManager {
 
     // Handle simple assignment: let t = useTranslation()
     if (node.id.type === 'Identifier') {
-      variableName = node.id.value
+      variableName = node.id.name
     }
 
     // Handle array destructuring: const [t, i18n] = useTranslation()
     if (node.id.type === 'ArrayPattern') {
       const firstElement = node.id.elements[0]
       if (firstElement?.type === 'Identifier') {
-        variableName = firstElement.value
+        variableName = firstElement.name
       }
     }
 
     // Handle object destructuring: const { t } or { t: t1 } = useTranslation()
     if (node.id.type === 'ObjectPattern') {
       for (const prop of node.id.properties) {
-        // Support both 't' and 'getFixedT' (and preserve existing behavior for 't').
-        if (prop.type === 'AssignmentPatternProperty' && prop.key.type === 'Identifier' && (prop.key.value === 't' || prop.key.value === 'getFixedT')) {
-          variableName = prop.key.value
-          break
-        }
-        if (prop.type === 'KeyValuePatternProperty' && prop.key.type === 'Identifier' && (prop.key.value === 't' || prop.key.value === 'getFixedT') && prop.value.type === 'Identifier') {
-          variableName = prop.value.value
-          break
+        if (prop.type === 'Property' && prop.key.type === 'Identifier' && (prop.key.name === 't' || prop.key.name === 'getFixedT')) {
+          const local = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value
+          if (local.type === 'Identifier') {
+            variableName = local.name
+            break
+          }
         }
       }
     }
@@ -455,19 +454,19 @@ export class ScopeManager {
 
     // Early detection of react-i18next common form: useTranslation(lng, ns)
     // Only apply for the built-in hook name to avoid interfering with custom hooks.
-    const first = callExpr.arguments?.[0]?.expression
-    const second = callExpr.arguments?.[1]?.expression
-    const third = callExpr.arguments?.[2]?.expression
+    const first = callExpr.arguments?.[0]
+    const second = callExpr.arguments?.[1]
+    const third = callExpr.arguments?.[2]
     const looksLikeLanguage = (s: string) => /^[a-z]{2,3}([-_][A-Za-z0-9-]+)?$/i.test(s)
     const isBuiltInLngNsForm = hookConfig.name === 'useTranslation' &&
-      first?.type === 'StringLiteral' &&
-      second?.type === 'StringLiteral' &&
+      first?.type === 'Literal' && typeof first.value === 'string' &&
+      second?.type === 'Literal' && typeof second.value === 'string' &&
       looksLikeLanguage(first.value)
 
-    let kpArg
+    let kpArg: Expression | SpreadElement | undefined
     if (isBuiltInLngNsForm) {
       // treat as useTranslation(lng, ns, [options])
-      defaultNs = second.value
+      defaultNs = second.value as string
       // prefer third arg as keyPrefix (may be undefined)
       kpArg = third
     } else {
@@ -475,27 +474,25 @@ export class ScopeManager {
       if (nsArgIndex !== -1) {
         // Comment scope only cares about the primary ns — selector multi-ns
         // rewriting is handled by the runtime extractor scope, not comments.
-        defaultNs = this.resolveNsArg(callExpr.arguments?.[nsArgIndex]?.expression).defaultNs
+        const rawNsArg = callExpr.arguments?.[nsArgIndex]
+        defaultNs = this.resolveNsArg(rawNsArg && rawNsArg.type !== 'SpreadElement' ? rawNsArg : undefined).defaultNs
       }
-      kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]?.expression
+      kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]
     }
 
     if (kpArg?.type === 'ObjectExpression') {
-      const kp = getObjectPropValue(kpArg, 'keyPrefix')
+      const kp = getObjectPropValue(kpArg, 'keyPrefix', this.resolveSimpleStringIdentifier.bind(this))
       if (typeof kp === 'string') {
         keyPrefix = kp
-      } else if (kp && typeof kp === 'object' && (kp as any).type === 'Identifier') {
-        // ← FIX B: resolve { keyPrefix: I18N_PREFIX } where the value is an Identifier
-        keyPrefix = this.resolveSimpleStringIdentifier((kp as any).value)
       }
-    } else if (kpArg?.type === 'StringLiteral') {
+    } else if (kpArg?.type === 'Literal' && typeof kpArg.value === 'string') {
       keyPrefix = kpArg.value
     } else if (kpArg?.type === 'Identifier') {
-      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.value)
+      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.name)
     } else if (kpArg?.type === 'TemplateLiteral') {
       const tpl = kpArg as TemplateLiteral
       if ((tpl.expressions || []).length === 0) {
-        keyPrefix = tpl.quasis?.[0]?.cooked ?? undefined
+        keyPrefix = tpl.quasis?.[0]?.value.cooked ?? undefined
       }
     }
 
@@ -530,27 +527,28 @@ export class ScopeManager {
     let keyPrefix: string | undefined
 
     // Early detect useTranslation(lng, ns) for built-in hook name only
-    const first = callExpr.arguments?.[0]?.expression
-    const second = callExpr.arguments?.[1]?.expression
-    const third = callExpr.arguments?.[2]?.expression
+    const first = callExpr.arguments?.[0]
+    const second = callExpr.arguments?.[1]
+    const third = callExpr.arguments?.[2]
     const looksLikeLanguage = (s: string) => /^[a-z]{2,3}([-_][A-Za-z0-9-]+)?$/i.test(s)
     const isBuiltInLngNsForm = hookConfig.name === 'useTranslation' &&
-      first?.type === 'StringLiteral' &&
-      second?.type === 'StringLiteral' &&
+      first?.type === 'Literal' && typeof first.value === 'string' &&
+      second?.type === 'Literal' && typeof second.value === 'string' &&
       looksLikeLanguage(first.value)
 
-    let kpArg
+    let kpArg: Expression | SpreadElement | undefined
     if (isBuiltInLngNsForm) {
-      defaultNs = second.value
+      defaultNs = second.value as string
       kpArg = third
     } else {
       if (nsArgIndex !== -1) {
-        const resolved = this.resolveNsArg(callExpr.arguments?.[nsArgIndex]?.expression)
+        const rawNsArg = callExpr.arguments?.[nsArgIndex]
+        const resolved = this.resolveNsArg(rawNsArg && rawNsArg.type !== 'SpreadElement' ? rawNsArg : undefined)
         defaultNs = resolved.defaultNs
         namespaces = resolved.namespaces
         altNs = resolved.altNs
       }
-      kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]?.expression
+      kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]
     }
 
     if (kpArg?.type === 'ObjectExpression') {
@@ -562,14 +560,14 @@ export class ScopeManager {
       if (typeof kp === 'string') {
         keyPrefix = kp
       }
-    } else if (kpArg?.type === 'StringLiteral') {
+    } else if (kpArg?.type === 'Literal' && typeof kpArg.value === 'string') {
       keyPrefix = kpArg.value
     } else if (kpArg?.type === 'Identifier') {
-      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.value)
+      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.name)
     } else if (kpArg?.type === 'TemplateLiteral') {
       const tpl = kpArg as TemplateLiteral
       if ((tpl.expressions || []).length === 0) {
-        keyPrefix = tpl.quasis?.[0]?.cooked ?? undefined
+        keyPrefix = tpl.quasis?.[0]?.value.cooked ?? undefined
       }
     }
 
@@ -578,19 +576,19 @@ export class ScopeManager {
     // Attach scope info to all destructured properties (custom functions, t, getFixedT, etc.)
     if (node.id.type === 'ObjectPattern') {
       for (const prop of node.id.properties) {
-        if (prop.type === 'AssignmentPatternProperty' && prop.key.type === 'Identifier') {
-          this.setVarInScope(prop.key.value, info)
-        }
-        if (prop.type === 'KeyValuePatternProperty' && prop.value.type === 'Identifier') {
-          this.setVarInScope(prop.value.value, info)
+        if (prop.type === 'Property') {
+          const local = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value
+          if (local.type === 'Identifier') {
+            this.setVarInScope(local.name, info)
+          }
         }
       }
     } else if (node.id.type === 'Identifier') {
-      this.setVarInScope(node.id.value, info)
+      this.setVarInScope(node.id.name, info)
     } else if (node.id.type === 'ArrayPattern') {
       const firstElement = node.id.elements[0]
       if (firstElement?.type === 'Identifier') {
-        this.setVarInScope(firstElement.value, info)
+        this.setVarInScope(firstElement.name, info)
       }
     }
   }
@@ -610,13 +608,15 @@ export class ScopeManager {
     // Ensure we are assigning to a simple variable, e.g., const t = ...
     if (node.id.type !== 'Identifier' || !node.init || node.init.type !== 'CallExpression') return
 
-    const variableName = node.id.value
+    const variableName = node.id.name
     const args = callExpr.arguments
 
     // getFixedT(lng, ns, keyPrefix)
     // We ignore the first argument (lng) for key extraction.
-    const defaultNs = this.resolveStringArg(args[1]?.expression)
-    const keyPrefix = this.resolveStringArg(args[2]?.expression)
+    const arg1 = args[1]
+    const arg2 = args[2]
+    const defaultNs = this.resolveStringArg(arg1 && arg1.type !== 'SpreadElement' ? arg1 : undefined)
+    const keyPrefix = this.resolveStringArg(arg2 && arg2.type !== 'SpreadElement' ? arg2 : undefined)
 
     if (defaultNs || keyPrefix) {
       this.setVarInScope(variableName, { defaultNs, keyPrefix })
@@ -646,20 +646,20 @@ export class ScopeManager {
   private resolveNsArg (nsNode: Expression | undefined): Pick<ScopeInfo, 'defaultNs' | 'namespaces' | 'altNs'> {
     if (!nsNode) return {}
     nsNode = ScopeManager.unwrapTsExpression(nsNode) // `[...] as const`, `satisfies`, `as X`
-    if (nsNode.type === 'StringLiteral') return { defaultNs: nsNode.value }
+    if (nsNode.type === 'Literal' && typeof nsNode.value === 'string') return { defaultNs: nsNode.value }
     if (nsNode.type === 'Identifier') {
-      const arr = this.simpleConstantArrays.get(nsNode.value)
+      const arr = this.simpleConstantArrays.get(nsNode.name)
       if (arr) return { defaultNs: arr[0], namespaces: arr }
       return {
-        defaultNs: this.paramDefaults.get(nsNode.value) ??
-          this.resolveSimpleStringIdentifier(nsNode.value) ??
-          this.identifierFallback?.(nsNode.value)
+        defaultNs: this.paramDefaults.get(nsNode.name) ??
+          this.resolveSimpleStringIdentifier(nsNode.name) ??
+          this.identifierFallback?.(nsNode.name)
       }
     }
     if (nsNode.type === 'MemberExpression') return { defaultNs: this.resolveSimpleMemberExpression(nsNode) }
     // `useTranslation(ns ?? 'fallback')` / `useTranslation(ns || 'fallback')`:
     // prefer a statically resolvable left side, otherwise use the fallback.
-    if (nsNode.type === 'BinaryExpression' && (nsNode.operator === '??' || nsNode.operator === '||')) {
+    if (nsNode.type === 'LogicalExpression' && (nsNode.operator === '??' || nsNode.operator === '||')) {
       const left = this.resolveNsArg(nsNode.left)
       return left.defaultNs !== undefined ? left : this.resolveNsArg(nsNode.right)
     }
@@ -676,14 +676,13 @@ export class ScopeManager {
     if (nsNode.type === 'ArrayExpression') {
       const namespaces: string[] = []
       for (const el of nsNode.elements) {
-        const expr = el?.expression
-        if (!expr) continue
-        if (expr.type === 'StringLiteral') namespaces.push(expr.value)
-        else if (expr.type === 'Identifier') {
-          const resolved = this.resolveSimpleStringIdentifier(expr.value)
+        if (!el || el.type === 'SpreadElement') continue
+        if (el.type === 'Literal' && typeof el.value === 'string') namespaces.push(el.value)
+        else if (el.type === 'Identifier') {
+          const resolved = this.resolveSimpleStringIdentifier(el.name)
           if (resolved !== undefined) namespaces.push(resolved)
-        } else if (expr.type === 'MemberExpression') {
-          const resolved = this.resolveSimpleMemberExpression(expr)
+        } else if (el.type === 'MemberExpression') {
+          const resolved = this.resolveSimpleMemberExpression(el)
           if (resolved !== undefined) namespaces.push(resolved)
         }
       }
@@ -699,47 +698,43 @@ export class ScopeManager {
    */
   private resolveDelegatingWrapperScope (init: Expression): ScopeInfo | undefined {
     let fn: any = ScopeManager.unwrapTsExpression(init)
-    if (fn?.type === 'CallExpression' && fn.callee?.type === 'Identifier' && fn.callee.value === 'useCallback') {
-      fn = fn.arguments?.[0]?.expression
+    if (fn?.type === 'CallExpression' && fn.callee?.type === 'Identifier' && fn.callee.name === 'useCallback') {
+      fn = fn.arguments?.[0]
     }
     if (fn?.type !== 'ArrowFunctionExpression' && fn?.type !== 'FunctionExpression') return undefined
     const first = fn.params?.[0]
-    const pat = first?.pat ?? first
-    const keyParam: string | undefined = pat?.type === 'Identifier' ? pat.value : undefined
-    if (!keyParam) return undefined
+    const keyParam: string | undefined = first?.type === 'Identifier' ? first.name : undefined
+    if (!keyParam || !fn.body) return undefined
 
     let found: ScopeInfo | undefined
-    const visit = (n: any): void => {
-      if (found || !n || typeof n !== 'object') return
-      if (Array.isArray(n)) { for (const c of n) visit(c); return }
-      if (
-        n.type === 'CallExpression' &&
-        n.callee?.type === 'Identifier' &&
-        n.arguments?.[0]?.expression?.type === 'Identifier' &&
-        n.arguments[0].expression.value === keyParam
-      ) {
-        const scope = this.getVarFromScope(n.callee.value)
-        if (scope) { found = scope; return }
+    walk(fn.body, {
+      CallExpression: (n: any, ctx) => {
+        if (
+          n.callee?.type === 'Identifier' &&
+          n.arguments?.[0]?.type === 'Identifier' &&
+          n.arguments[0].name === keyParam
+        ) {
+          const scope = this.getVarFromScope(n.callee.name)
+          if (scope) {
+            found = scope
+            ctx.stop()
+          }
+        }
       }
-      for (const k of Object.keys(n)) {
-        if (k === 'span') continue
-        visit(n[k])
-      }
-    }
-    visit(fn.body)
+    })
     return found
   }
 
   private resolveStringArg (node: Expression | undefined): string | undefined {
     if (!node) return undefined
     const unwrapped = ScopeManager.unwrapTsExpression(node)
-    if (unwrapped.type === 'StringLiteral') return unwrapped.value
-    if (unwrapped.type === 'Identifier') return this.resolveSimpleStringIdentifier(unwrapped.value)
+    if (unwrapped.type === 'Literal' && typeof unwrapped.value === 'string') return unwrapped.value
+    if (unwrapped.type === 'Identifier') return this.resolveSimpleStringIdentifier(unwrapped.name)
     if (unwrapped.type === 'MemberExpression') return this.resolveSimpleMemberExpression(unwrapped)
     if (unwrapped.type === 'TemplateLiteral') {
       const tpl = unwrapped as TemplateLiteral
       if ((tpl.expressions || []).length === 0) {
-        return tpl.quasis?.[0]?.cooked ?? undefined
+        return tpl.quasis?.[0]?.value.cooked ?? undefined
       }
     }
     return undefined
@@ -758,14 +753,16 @@ export class ScopeManager {
   private handleGetFixedTFromVariableDeclarator (node: VariableDeclarator, callExpr: CallExpression, sourceVarName: string): void {
     if (node.id.type !== 'Identifier') return
 
-    const targetVarName = node.id.value
+    const targetVarName = node.id.name
     const sourceScope = this.getVarFromScope(sourceVarName)
     if (!sourceScope) return
 
     const args = callExpr.arguments
     // getFixedT(lng, ns, keyPrefix)
-    const nsFromCall = this.resolveStringArg(args[1]?.expression)
-    const keyPrefixFromCall = this.resolveStringArg(args[2]?.expression)
+    const arg1 = args[1]
+    const arg2 = args[2]
+    const nsFromCall = this.resolveStringArg(arg1 && arg1.type !== 'SpreadElement' ? arg1 : undefined)
+    const keyPrefixFromCall = this.resolveStringArg(arg2 && arg2.type !== 'SpreadElement' ? arg2 : undefined)
 
     // Merge: call args take precedence over source scope values
     const finalNs = nsFromCall ?? sourceScope.defaultNs
@@ -794,8 +791,8 @@ export class ScopeManager {
     if (memberExpr.object.type !== 'ThisExpression') return undefined
 
     const prop: any = memberExpr.property
-    if (prop?.type === 'Identifier') return prop.value
-    if (prop?.type === 'PrivateName') return '#' + prop.value
+    if (!memberExpr.computed && prop?.type === 'Identifier') return prop.name
+    if (prop?.type === 'PrivateIdentifier') return '#' + prop.name
     return undefined
   }
 
@@ -806,24 +803,24 @@ export class ScopeManager {
   private attachScopeToDestructuredVars (node: VariableDeclarator, info: ScopeInfo): void {
     if (node.id.type === 'ObjectPattern') {
       for (const prop of node.id.properties) {
-        if (prop.type === 'AssignmentPatternProperty' && prop.key.type === 'Identifier') {
-          this.setVarInScope(prop.key.value, info)
-        }
-        if (prop.type === 'KeyValuePatternProperty' && prop.value.type === 'Identifier') {
-          this.setVarInScope(prop.value.value, info)
-          // Also store under the pattern key name so legacy comment-scope
-          // lookups by the original property name continue to work.
-          if (prop.key.type === 'Identifier' && (prop.key.value === 't' || prop.key.value === 'getFixedT')) {
-            this.scope.set(prop.value.value, { defaultNs: info.defaultNs, keyPrefix: info.keyPrefix })
+        if (prop.type === 'Property') {
+          const local = prop.value.type === 'AssignmentPattern' ? prop.value.left : prop.value
+          if (local.type === 'Identifier') {
+            this.setVarInScope(local.name, info)
+            // Also store under the pattern key name so legacy comment-scope
+            // lookups by the original property name continue to work.
+            if (!prop.shorthand && prop.key.type === 'Identifier' && (prop.key.name === 't' || prop.key.name === 'getFixedT')) {
+              this.scope.set(local.name, { defaultNs: info.defaultNs, keyPrefix: info.keyPrefix })
+            }
           }
         }
       }
     } else if (node.id.type === 'Identifier') {
-      this.setVarInScope(node.id.value, info)
+      this.setVarInScope(node.id.name, info)
     } else if (node.id.type === 'ArrayPattern') {
       const firstElement = node.id.elements[0]
       if (firstElement?.type === 'Identifier') {
-        this.setVarInScope(firstElement.value, info)
+        this.setVarInScope(firstElement.name, info)
       }
     }
   }
@@ -855,7 +852,7 @@ export class ScopeManager {
     const callee = callExpr.callee
     if (callee.type !== 'Identifier') return
 
-    const hookConfig = this.getUseTranslationConfig(callee.value)
+    const hookConfig = this.getUseTranslationConfig(callee.name)
     if (!hookConfig) return
 
     const info = this.computeScopeInfoFromHookCall(callExpr, hookConfig)
@@ -877,38 +874,38 @@ export class ScopeManager {
     let defaultNs: string | undefined
     let keyPrefix: string | undefined
 
-    const first = callExpr.arguments?.[0]?.expression
-    const second = callExpr.arguments?.[1]?.expression
-    const third = callExpr.arguments?.[2]?.expression
+    const first = callExpr.arguments?.[0]
+    const second = callExpr.arguments?.[1]
+    const third = callExpr.arguments?.[2]
     const looksLikeLanguage = (s: string) => /^[a-z]{2,3}([-_][A-Za-z0-9-]+)?$/i.test(s)
     const isBuiltInLngNsForm = hookConfig.name === 'useTranslation' &&
-      first?.type === 'StringLiteral' &&
-      second?.type === 'StringLiteral' &&
+      first?.type === 'Literal' && typeof first.value === 'string' &&
+      second?.type === 'Literal' && typeof second.value === 'string' &&
       looksLikeLanguage(first.value)
 
-    let kpArg
+    let kpArg: Expression | SpreadElement | undefined
     if (isBuiltInLngNsForm) {
-      defaultNs = second.value
+      defaultNs = second.value as string
       kpArg = third
     } else {
       if (nsArgIndex !== -1) {
-        const nsNode = callExpr.arguments?.[nsArgIndex]?.expression
-        if (nsNode?.type === 'StringLiteral') {
+        const nsNode = callExpr.arguments?.[nsArgIndex]
+        if (nsNode?.type === 'Literal' && typeof nsNode.value === 'string') {
           defaultNs = nsNode.value
         } else if (nsNode?.type === 'Identifier') {
-          defaultNs = this.resolveSimpleStringIdentifier(nsNode.value)
+          defaultNs = this.resolveSimpleStringIdentifier(nsNode.name)
         } else if (nsNode?.type === 'MemberExpression') {
           defaultNs = this.resolveSimpleMemberExpression(nsNode)
         } else if (nsNode?.type === 'ArrayExpression') {
-          const firstEl = nsNode.elements[0]?.expression
-          if (firstEl?.type === 'StringLiteral') {
+          const firstEl = nsNode.elements[0]
+          if (firstEl?.type === 'Literal' && typeof firstEl.value === 'string') {
             defaultNs = firstEl.value
           } else if (firstEl?.type === 'Identifier') {
-            defaultNs = this.resolveSimpleStringIdentifier(firstEl.value)
+            defaultNs = this.resolveSimpleStringIdentifier(firstEl.name)
           }
         }
       }
-      kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]?.expression
+      kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]
     }
 
     if (kpArg?.type === 'ObjectExpression') {
@@ -920,14 +917,14 @@ export class ScopeManager {
       if (typeof kp === 'string') {
         keyPrefix = kp
       }
-    } else if (kpArg?.type === 'StringLiteral') {
+    } else if (kpArg?.type === 'Literal' && typeof kpArg.value === 'string') {
       keyPrefix = kpArg.value
     } else if (kpArg?.type === 'Identifier') {
-      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.value)
+      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.name)
     } else if (kpArg?.type === 'TemplateLiteral') {
       const tpl = kpArg as TemplateLiteral
       if ((tpl.expressions || []).length === 0) {
-        keyPrefix = tpl.quasis?.[0]?.cooked ?? undefined
+        keyPrefix = tpl.quasis?.[0]?.value.cooked ?? undefined
       }
     }
 

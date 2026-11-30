@@ -1,4 +1,4 @@
-import type { Expression, Node, ObjectExpression } from '@swc/core'
+import type { Expression, Node, ObjectExpression } from '@swc-next/core'
 
 /**
  * Which attributes hold translatable text, per JSX element (the object form of `acceptedAttributes`),

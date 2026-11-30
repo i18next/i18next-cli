@@ -1,4 +1,4 @@
-import type { CallExpression, ArrowFunctionExpression, Expression, ObjectExpression } from '@swc/core'
+import type { CallExpression, ArrowFunctionExpression, Expression, ObjectExpression } from '@swc-next/core'
 import type { PluginContext, I18nextToolkitConfig, Logger, ExtractedKey, ScopeInfo } from '../../types.js'
 import { ExpressionResolver } from './expression-resolver.js'
 import { safePluralRules } from '../../utils/plural-rules.js'
@@ -115,20 +115,20 @@ export class CallExpressionHandler {
    * string-search behaviour.
    */
   private getLocationFromNode (node: any): { line: number, column: number } | undefined {
-    if (!node?.span || typeof node.span.start !== 'number') return undefined
+    if (!node || typeof node.start !== 'number') return undefined
 
-    // For call / new expressions, prefer the first argument's span
+    // For call / new expressions, prefer the first argument's start offset
     if (
       (node.type === 'CallExpression' || node.type === 'NewExpression') &&
       node.arguments?.length > 0
     ) {
-      const firstArg = unwrapParens(node.arguments[0].expression)
-      if (firstArg?.span && typeof firstArg.span.start === 'number') {
-        return lineColumnFromOffset(this.getCurrentCode(), firstArg.span.start)
+      const firstArg = unwrapParens(node.arguments[0])
+      if (firstArg && typeof firstArg.start === 'number') {
+        return lineColumnFromOffset(this.getCurrentCode(), firstArg.start)
       }
     }
 
-    return lineColumnFromOffset(this.getCurrentCode(), node.span.start)
+    return lineColumnFromOffset(this.getCurrentCode(), node.start)
   }
 
   /**
@@ -213,20 +213,26 @@ export class CallExpressionHandler {
 
     // Options inline or in a variable: `t('key', { count })`, `t('key', params)` (#307)
     if (node.arguments.length > 1) {
-      const arg2 = unwrapParens(node.arguments[1].expression)
-      options = this.expressionResolver.objectLiteralOf(arg2)
-      if (options) {
-        // no default value
-      } else if (arg2.type === 'StringLiteral') {
-        defaultValue = arg2.value
-      } else if (arg2.type === 'TemplateLiteral' && isSimpleTemplateLiteral(arg2)) {
-        defaultValue = arg2.quasis[0].cooked
-      } else {
-        defaultValue = this.resolveDefaultValue(arg2)
+      const rawArg2 = node.arguments[1]
+      const arg2 = rawArg2 && rawArg2.type !== 'SpreadElement' ? unwrapParens(rawArg2) : undefined
+      if (arg2) {
+        options = this.expressionResolver.objectLiteralOf(arg2)
+        if (options) {
+          // no default value
+        } else if (arg2.type === 'Literal' && typeof arg2.value === 'string') {
+          defaultValue = arg2.value
+        } else if (arg2.type === 'TemplateLiteral' && isSimpleTemplateLiteral(arg2)) {
+          defaultValue = arg2.quasis[0].value.cooked ?? undefined
+        } else {
+          defaultValue = this.resolveDefaultValue(arg2)
+        }
       }
     }
     if (node.arguments.length > 2) {
-      options = this.expressionResolver.objectLiteralOf(node.arguments[2].expression) ?? options
+      const rawArg3 = node.arguments[2]
+      if (rawArg3 && rawArg3.type !== 'SpreadElement') {
+        options = this.expressionResolver.objectLiteralOf(rawArg3) ?? options
+      }
     }
     const defaultValueFromOptions = options ? this.getDefaultValueProp(options, 'defaultValue') : undefined
     const finalDefaultValue = (typeof defaultValueFromOptions === 'string' ? defaultValueFromOptions : defaultValue)
@@ -234,9 +240,9 @@ export class CallExpressionHandler {
     // Helper: detect if options object contains any defaultValue* properties
     const optionsHasDefaultProps = (opts?: ObjectExpression) => {
       if (!opts || !Array.isArray(opts.properties)) return false
-      for (const p of opts.properties as any[]) {
-        if (p && p.type === 'KeyValueProperty' && p.key) {
-          const keyName = (p.key.type === 'Identifier' && p.key.value) || (p.key.type === 'StringLiteral' && p.key.value)
+      for (const p of opts.properties) {
+        if (p && p.type === 'Property' && !p.computed && p.key) {
+          const keyName = (p.key.type === 'Identifier' && p.key.name) || (p.key.type === 'Literal' && typeof p.key.value === 'string' && p.key.value)
           if (typeof keyName === 'string' && keyName.startsWith('defaultValue')) return true
         }
       }
@@ -361,7 +367,10 @@ export class CallExpressionHandler {
         const keysWithContext: ExtractedKey[] = []
 
         // 1. Handle Context
-        if (contextPropValue?.type === 'StringLiteral' || contextPropValue?.type === 'NumericLiteral' || contextPropValue?.type === 'BooleanLiteral') {
+        if (
+          contextPropValue?.type === 'Literal' &&
+          (typeof contextPropValue.value === 'string' || typeof contextPropValue.value === 'number' || typeof contextPropValue.value === 'boolean')
+        ) {
           // If the context is static, we don't need to add the base key
           const contextValue = `${contextPropValue.value}`
 
@@ -393,26 +402,10 @@ export class CallExpressionHandler {
 
         // 2. Handle Plurals
         // Robust detection for `{ count }`, `{ count: x }`, `{ 'count': x }` etc.
-        // Support KeyValueProperty and common shorthand forms that SWC may emit.
         const propNameFromNode = (p: any): string | undefined => {
-          if (!p) return undefined
-          // Standard key:value property
-          if (p.type === 'KeyValueProperty' && p.key) {
-            if (p.key.type === 'Identifier') return p.key.value
-            if (p.key.type === 'StringLiteral') return p.key.value
-          }
-          // SWC may represent shorthand properties differently (no explicit key node).
-          // Try common shapes: property with `value` being an Identifier (shorthand).
-          if (p.type === 'KeyValueProperty' && p.value && p.value.type === 'Identifier') {
-            // e.g. { count: count } - already covered above, but keep safe fallback
-            return p.key && p.key.type === 'Identifier' ? p.key.value : undefined
-          }
-          // Some AST variants use 'ShorthandProperty' or keep the Identifier directly.
-          if ((p.type === 'ShorthandProperty' || p.type === 'Identifier') && (p as any).value) {
-            return (p as any).value
-          }
-          // Fallback: if node has an 'id' or 'key' string value
-          if (p.key && typeof p.key === 'string') return p.key
+          if (!p || p.type !== 'Property' || p.computed || !p.key) return undefined
+          if (p.key.type === 'Identifier') return p.key.name
+          if (p.key.type === 'Literal' && typeof p.key.value === 'string') return p.key.value
           return undefined
         }
 
@@ -430,8 +423,8 @@ export class CallExpressionHandler {
           for (const p of options.properties as any[]) {
             const name = propNameFromNode(p)
             if (name === 'ordinal') {
-              // If it's a key:value pair with a BooleanLiteral true, respect it.
-              if (p.type === 'KeyValueProperty' && p.value && p.value.type === 'BooleanLiteral') {
+              // If it's a key:value pair with a boolean Literal, respect it.
+              if (p.type === 'Property' && !p.shorthand && p.value?.type === 'Literal' && typeof p.value.value === 'boolean') {
                 return Boolean(p.value.value)
               }
               // shorthand `ordinal` without explicit true -> treat as false
@@ -689,7 +682,11 @@ export class CallExpressionHandler {
     argIndex: number,
     scopeInfo?: ScopeInfo
   ): { keysToProcess: string[]; originalKeysToProcess: string[]; isSelectorAPI: boolean } {
-    const firstArg = unwrapParens(node.arguments[argIndex].expression)
+    const rawFirstArg = node.arguments[argIndex]
+    if (!rawFirstArg || rawFirstArg.type === 'SpreadElement') {
+      return { keysToProcess: [], originalKeysToProcess: [], isSelectorAPI: false }
+    }
+    const firstArg = unwrapParens(rawFirstArg)
     const keysToProcess: string[] = []
     // Mirror of keysToProcess BEFORE selector-ns rewriting. For non-selector
     // calls and selector calls that don't trigger a rewrite, both arrays hold
@@ -709,8 +706,8 @@ export class CallExpressionHandler {
       }
     } else if (firstArg.type === 'ArrayExpression') {
       for (const element of firstArg.elements) {
-        if (element?.expression) {
-          const resolved = this.expressionResolver.resolvePossibleKeyStringValues(element.expression)
+        if (element && element.type !== 'SpreadElement') {
+          const resolved = this.expressionResolver.resolvePossibleKeyStringValues(element)
           keysToProcess.push(...resolved)
           originalKeysToProcess.push(...resolved)
         }
@@ -756,12 +753,11 @@ export class CallExpressionHandler {
    * @returns Extracted key paths, or empty array if not statically analyzable
    */
   private extractKeysFromSelector (node: ArrowFunctionExpression): string[] {
-    let body = node.body
+    let body: any = node.body
 
     // Handle block bodies, e.g., $ => { return $.key; }
-    // swc >=1.16 types function bodies as 'FunctionBody'; older versions used 'BlockStatement'.
-    if (body.type === 'BlockStatement' || (body.type as string) === 'FunctionBody') {
-      const returnStmt = (body as any).stmts.find((s: any) => s.type === 'ReturnStatement')
+    if (body.type === 'BlockStatement') {
+      const returnStmt = body.body.find((s: any) => s.type === 'ReturnStatement')
       if (returnStmt?.type === 'ReturnStatement' && returnStmt.argument) {
         body = returnStmt.argument
       } else {
@@ -769,7 +765,7 @@ export class CallExpressionHandler {
       }
     }
 
-    return this.extractKeysFromSelectorExpression(body as any)
+    return this.extractKeysFromSelectorExpression(body)
   }
 
   /**
@@ -786,11 +782,10 @@ export class CallExpressionHandler {
 
     // Unwrap wrappers that don't change the expressed key path.
     if (
-      expr.type === 'ParenthesisExpression' ||
-      expr.type === 'TsAsExpression' ||
-      expr.type === 'TsSatisfiesExpression' ||
-      expr.type === 'TsNonNullExpression' ||
-      expr.type === 'TsConstAssertion'
+      expr.type === 'ParenthesizedExpression' ||
+      expr.type === 'TSAsExpression' ||
+      expr.type === 'TSSatisfiesExpression' ||
+      expr.type === 'TSNonNullExpression'
     ) {
       return this.extractKeysFromSelectorExpression(expr.expression)
     }
@@ -803,11 +798,9 @@ export class CallExpressionHandler {
       ]
     }
 
-    // Short-circuit logicals (`||`, `&&`, `??`): union of both sides. SWC
-    // may emit these as LogicalExpression or BinaryExpression depending on
-    // version, so accept both.
+    // Short-circuit logicals (`||`, `&&`, `??`): union of both sides.
     if (
-      (expr.type === 'LogicalExpression' || expr.type === 'BinaryExpression') &&
+      expr.type === 'LogicalExpression' &&
       (expr.operator === '||' || expr.operator === '&&' || expr.operator === '??')
     ) {
       return [
@@ -826,15 +819,15 @@ export class CallExpressionHandler {
     while (current.type === 'MemberExpression') {
       const prop = current.property
 
-      if (prop.type === 'Identifier') {
+      if (!current.computed && prop.type === 'Identifier') {
         // This handles dot notation: .key
-        parts.unshift([prop.value])
-      } else if (prop.type === 'Computed' && prop.expression.type === 'StringLiteral') {
+        parts.unshift([prop.name])
+      } else if (current.computed && prop.type === 'Literal' && typeof prop.value === 'string') {
         // This handles bracket notation with string literal: ['key']
-        parts.unshift([prop.expression.value])
-      } else if (prop.type === 'Computed' && prop.expression) {
+        parts.unshift([prop.value])
+      } else if (current.computed && prop) {
         // This is a dynamic property like [myVar] — try to resolve it
-        const resolved = this.expressionResolver.resolvePossibleKeyStringValues(prop.expression)
+        const resolved = this.expressionResolver.resolvePossibleKeyStringValues(prop)
         if (resolved.length > 0) {
           parts.unshift(resolved)
         } else {
@@ -930,7 +923,7 @@ export class CallExpressionHandler {
 
         if (contextValues.length > 0) {
           // For static context (string literal), only generate context variants
-          if (contextPropValue.type === 'StringLiteral') {
+          if (contextPropValue.type === 'Literal' && typeof contextPropValue.value === 'string') {
             // Only generate context-specific plural forms, no base forms
             for (const contextValue of contextValues) {
               if (contextValue.length > 0) {
@@ -1099,14 +1092,14 @@ export class CallExpressionHandler {
    */
   private getFunctionName (callee: CallExpression['callee']): string | null {
     if (callee.type === 'Identifier') {
-      return callee.value
+      return callee.name
     }
     if (callee.type === 'MemberExpression') {
       const parts: string[] = []
       let current: any = callee
       while (current.type === 'MemberExpression') {
-        if (current.property.type === 'Identifier') {
-          parts.unshift(current.property.value)
+        if (!current.computed && current.property.type === 'Identifier') {
+          parts.unshift(current.property.name)
         } else {
           return null // Cannot handle computed properties like i18n['t']
         }
@@ -1116,7 +1109,7 @@ export class CallExpressionHandler {
       if (current.type === 'ThisExpression') {
         parts.unshift('this')
       } else if (current.type === 'Identifier') {
-        parts.unshift(current.value)
+        parts.unshift(current.name)
       } else {
         return null // Base of the expression is not a simple identifier
       }

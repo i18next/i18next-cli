@@ -1,5 +1,5 @@
 import { glob } from 'glob'
-import type { Expression } from '@swc/core'
+import type { Expression } from '@swc-next/core'
 import type { ExtractedKey, Logger, I18nextToolkitConfig, ASTVisitorHooks } from '../../types.js'
 import { processFile, preScanFile } from './extractor.js'
 import { ConsoleLogger } from '../../utils/logger.js'

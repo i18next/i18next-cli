@@ -68,7 +68,7 @@ describe('processFile', () => {
     expect(astVisitors.visit).toHaveBeenCalledTimes(1)
     expect(astVisitors.visit).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: 'Module'
+        type: 'Program'
       })
     )
   })
@@ -149,7 +149,7 @@ describe('processFile', () => {
     expect(astVisitors.setCurrentFile).toHaveBeenCalledWith('/src/jsx-test.tsx', sampleCode)
     expect(astVisitors.visit).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: 'Module'
+        type: 'Program'
       })
     )
   })
@@ -176,7 +176,7 @@ describe('processFile', () => {
     expect(astVisitors.setCurrentFile).toHaveBeenCalledWith('/src/decorator-test.ts', sampleCode)
     expect(astVisitors.visit).toHaveBeenCalledWith(
       expect.objectContaining({
-        type: 'Module'
+        type: 'Program'
       })
     )
   })
