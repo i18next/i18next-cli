@@ -131,6 +131,8 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
     defaultString?: string
     /** A string key, checked itself when it has no translation (a natural-language key) */
     key?: string
+    /** The `defaultValue` / `defaultValue_one` … strings of the options, checked before the key when there is no translation */
+    defaultValues: string[]
     searchText: string
     /** Start of the first argument, a file-relative character index once the spans are normalised */
     start?: number
@@ -156,7 +158,8 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
     const nested: string[] = []
     for (const { key, ns, nested: isNested } of keysByCall.get(call) ?? []) {
       const value = await primaryValue(fileNamespace(ns), key)
-      if (typeof value === 'string') (isNested ? nested : own).push(value)
+      // '' is no translation: i18next falls back like for a missing one (returnEmptyString: false, its default since 27)
+      if (typeof value === 'string' && value !== '') (isNested ? nested : own).push(value)
     }
     return { own, nested }
   }
@@ -264,11 +267,17 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
 
         // spans are file-relative character indices here (normalizeSpansToCharIndices)
         const searchText = isSelector ? code.slice(arg0.span.start, arg0.span.end) : (arg0.raw ?? `"${arg0.value}"`)
+        const defaultValues: string[] = paramsArg?.type === 'ObjectExpression'
+          ? paramsArg.properties
+            .filter((p: any) => p.type === 'KeyValueProperty' && /^defaultValue(_|$)/.test(p.key?.value) && (p.value?.expression ?? p.value)?.type === 'StringLiteral')
+            .map((p: any) => (p.value.expression ?? p.value).value)
+          : []
         callSites.push({
           node,
           start: arg0.span?.start,
           defaultString: isThreeArgForm ? (translationArg as any).value : undefined,
           key: isSelector ? undefined : keyOrStr,
+          defaultValues,
           searchText,
           paramKeys,
           unusedKeys,
@@ -287,7 +296,7 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
   // to a search in source order, advancing lastSearchIndex so that each occurrence of the
   // same string literal finds its own line (#187).
   let lastSearchIndex = 0
-  for (const { node, start, defaultString, key, searchText, paramKeys, unusedKeys, fromReplace, unknownParams } of callSites) {
+  for (const { node, start, defaultString, key, defaultValues, searchText, paramKeys, unusedKeys, fromReplace, unknownParams } of callSites) {
     let issueLineNumber = typeof start === 'number' ? lineColumnFromOffset(code, start)?.line : undefined
     if (issueLineNumber === undefined) {
       const position = code.indexOf(searchText, lastSearchIndex)
@@ -297,7 +306,8 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
     }
     const values = defaultString !== undefined ? { own: [defaultString], nested: [] } : await valuesOfCall(node)
     let strings = values.own
-    if (!strings.length && key !== undefined) strings = [key]
+    // no translation: i18next renders the default value, else the key
+    if (!strings.length) strings = defaultValues.length ? defaultValues : key !== undefined ? [key] : []
     const namesOf = (list: string[]) => [...new Set(list.flatMap(str => analyze ? messageArgs(analyze, str) : interpolationNames(str, config.extract)))]
     const keys = namesOf(strings)
     const usedKeys = [...keys, ...namesOf(values.nested)]
