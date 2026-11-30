@@ -147,14 +147,18 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
   // The keys the extractor resolves for each call, walked once and only for a file with a call to check:
   // `useTranslation('home', { keyPrefix: 'a' })` + `t('b', { count })` → home:a.b_one, home:a.b_other
   let keysByCall: Map<any, ExtractedKey[]> | undefined
-  const valuesOfCall = async (call: any): Promise<string[]> => {
+  // The values of the call's own keys, and those of the keys its `$t()` references name: a nested
+  // key gets its variables from its inline options or else from the call's, so they can use a param
+  // but are not required of it (`t('$t(item, {"count": {{n}} })', { n })`)
+  const valuesOfCall = async (call: any): Promise<{ own: string[], nested: string[] }> => {
     keysByCall ??= extractedKeysByNode(ast, code, config)
-    const values: string[] = []
-    for (const { key, ns } of keysByCall.get(call) ?? []) {
+    const own: string[] = []
+    const nested: string[] = []
+    for (const { key, ns, nested: isNested } of keysByCall.get(call) ?? []) {
       const value = await primaryValue(fileNamespace(ns), key)
-      if (typeof value === 'string') values.push(value)
+      if (typeof value === 'string') (isNested ? nested : own).push(value)
     }
-    return values
+    return { own, nested }
   }
 
   // Traverse AST for CallExpressions matching t() or i18n.t()
@@ -291,9 +295,12 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
       lastSearchIndex = position + searchText.length
       issueLineNumber = getLineNumber(position)
     }
-    let strings = defaultString !== undefined ? [defaultString] : await valuesOfCall(node)
+    const values = defaultString !== undefined ? { own: [defaultString], nested: [] } : await valuesOfCall(node)
+    let strings = values.own
     if (!strings.length && key !== undefined) strings = [key]
-    const keys = [...new Set(strings.flatMap(str => analyze ? messageArgs(analyze, str) : interpolationNames(str, config.extract)))]
+    const namesOf = (list: string[]) => [...new Set(list.flatMap(str => analyze ? messageArgs(analyze, str) : interpolationNames(str, config.extract)))]
+    const keys = namesOf(strings)
+    const usedKeys = [...keys, ...namesOf(values.nested)]
 
     // Only check for unused parameters if there is at least one interpolation key in the string
     if (keys.length > 0) {
@@ -315,7 +322,7 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
       // every key is a variable. Keys next to a `replace` are not interpolated, so they are unused.
       for (const pk of paramKeys) {
         if (!fromReplace && isI18nextOptionKey(pk)) continue
-        const isUsed = keys.some(k => k === pk || k.split('.')[0] === pk)
+        const isUsed = usedKeys.some(k => k === pk || k.split('.')[0] === pk)
         if (!isUsed) {
           issues.push({
             text: `Parameter "${pk}" is not used in translation string`,

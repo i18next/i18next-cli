@@ -599,7 +599,7 @@ export class CallExpressionHandler {
       if (effectiveHasCount || context !== undefined) {
         this.generateNestedPluralKeys(key, nestedNs, effectiveHasCount, context)
       } else {
-        this.pluginContext.addKey({ key, ns: nestedNs })
+        this.pluginContext.addKey({ nested: true, key, ns: nestedNs })
       }
     }
   }
@@ -610,8 +610,8 @@ export class CallExpressionHandler {
 
       // If only context, no plural
       if (!hasCount && context !== undefined) {
-        this.pluginContext.addKey({ key, ns })
-        this.pluginContext.addKey({ key: `${key}_${context}`, ns })
+        this.pluginContext.addKey({ nested: true, key, ns })
+        this.pluginContext.addKey({ nested: true, key: `${key}_${context}`, ns })
         return
       }
 
@@ -656,7 +656,7 @@ export class CallExpressionHandler {
       if (isSingleOther) {
         for (const { key: baseKey, context } of keysToGenerate) {
           const finalKey = context ? `${baseKey}${contextSeparator}${context}` : baseKey
-          this.pluginContext.addKey({ key: finalKey, ns, hasCount: true, contextBaseKey: context ? baseKey : undefined })
+          this.pluginContext.addKey({ nested: true, key: finalKey, ns, hasCount: true, contextBaseKey: context ? baseKey : undefined })
         }
         return
       }
@@ -669,11 +669,11 @@ export class CallExpressionHandler {
           } else {
             finalKey = `${baseKey}${pluralSeparator}${category}`
           }
-          this.pluginContext.addKey({ key: finalKey, ns, hasCount: true, contextBaseKey: context ? baseKey : undefined })
+          this.pluginContext.addKey({ nested: true, key: finalKey, ns, hasCount: true, contextBaseKey: context ? baseKey : undefined })
         }
       }
     } catch (e) {
-      this.pluginContext.addKey({ key, ns })
+      this.pluginContext.addKey({ nested: true, key, ns })
     }
   }
 

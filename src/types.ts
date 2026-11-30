@@ -878,6 +878,9 @@ export interface ExtractedKey {
    * useTranslation scope, etc.) and should not be subject to the heuristic.
    */
   nsFromKeySplit?: boolean;
+
+  /** Registered for a `$t()` reference inside another call's key or default value, not for that call's own key */
+  nested?: boolean;
 }
 
 /**
