@@ -52,6 +52,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(localize): the setup text, the agent prompt and the hint after an incomplete download say that a new Locize
   project translates a first handful of texts right away with its starter credits, and what to do once they are used
   up; before, they said translations run only once the project is subscribed or an AI/MT provider is configured
+- feat(lint): `acceptedAttributes` and `ignoredAttributes` (array form, in `lint` or `extract`) take `*` patterns next
+  to names, e.g. `'*Label'` for every prop ending in `Label`; a pattern matches the name as written (`'*Text'` matches
+  `helperText`, not `context`), a plain name in any case. Thanks @mirsadmustedanagic for the idea and @mokshupadhyay
+  ([#371](https://github.com/i18next/i18next-cli/issues/371), [#372](https://github.com/i18next/i18next-cli/pull/372))
 
 ## 1.95.7
 
