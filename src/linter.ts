@@ -13,7 +13,7 @@ import { matchesFunctionPattern } from './extractor/utils/function-matcher.js'
 import { ASTVisitors } from './extractor/core/ast-visitors.js'
 import { nativeExtensions, warnUnhandledFile } from './extractor/core/extractor.js'
 import { getNestedValue } from './utils/nested-object.js'
-import { getOutputPath, loadTranslationFile } from './utils/file-utils.js'
+import { getOutputPath, globToRegex, loadTranslationFile } from './utils/file-utils.js'
 import { parse as parseHtml, type ASTNode } from 'html-parse-stringify'
 import type { JSXElementChild } from '@swc/core'
 import { loadMessageAnalyzer, lintMessageFormatResources, lintI18nextResources, interpolationNames, type MessageAnalyzer } from './utils/message-format.js'
@@ -694,6 +694,17 @@ type LinterEventMap = {
   error: [error: Error];
 }
 
+/**
+ * Splits attribute names from the config: a plain name is matched exactly and case-insensitively, a name
+ * with a `*` is a glob pattern (`'*Label'`) matched against the attribute name as written.
+ */
+function splitAttributeNames (list: string[]): { names: string[], patterns: RegExp[] } {
+  return {
+    names: list.filter(name => !name.includes('*')).map(name => name.toLowerCase()),
+    patterns: list.filter(name => name.includes('*')).map(globToRegex)
+  }
+}
+
 export const recommendedAcceptedTags: string[] = sharedAcceptedTags.map(s => s.toLowerCase())
 export const recommendedAcceptedAttributes: string[] = translatableAttributes.map(s => s.toLowerCase())
 
@@ -1138,7 +1149,7 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
   const transComponents = (config.extract.transComponents || ['Trans']).map((s: string) => s.toLowerCase())
   const customIgnoredTags = (config?.lint?.ignoredTags || config.extract.ignoredTags || []).map((s: string) => s.toLowerCase())
   const allIgnoredTags = new Set([...transComponents, ...defaultIgnoredTags.map((s: string) => s.toLowerCase()), ...customIgnoredTags])
-  const customIgnoredAttributes = (config?.lint?.ignoredAttributes || config.extract.ignoredAttributes || []).map((s: string) => s.toLowerCase())
+  const { names: customIgnoredAttributes, patterns: ignoredAttributePatterns } = splitAttributeNames(config?.lint?.ignoredAttributes || config.extract.ignoredAttributes || [])
   const ignoredAttributes = new Set([...defaultIgnoredAttributes, ...customIgnoredAttributes])
   const lintAcceptedTags = config?.lint?.acceptedTags ? config.lint.acceptedTags : null
   const extractAcceptedTags = config?.extract?.acceptedTags ? config.extract.acceptedTags : null
@@ -1152,9 +1163,10 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
   // The object form sets the accepted attributes per JSX element (resolveElementAttributes)
   const attributeRules = Array.isArray(rawAcceptedAttrs) ? null : rawAcceptedAttrs
   const aliases = attributeRules ? importAliases(ast) : new Map<string, string>()
-  const acceptedAttributesList = Array.isArray(rawAcceptedAttrs) ? rawAcceptedAttrs.map((s: string) => s.toLowerCase()) : null
+  const acceptedAttributeNames = Array.isArray(rawAcceptedAttrs) ? splitAttributeNames(rawAcceptedAttrs) : null
+  const acceptedAttributePatterns = acceptedAttributeNames?.patterns ?? []
   const acceptedTagsSet = acceptedTagsList && acceptedTagsList.length > 0 ? new Set(acceptedTagsList) : null
-  const acceptedAttributesSet = acceptedAttributesList && acceptedAttributesList.length > 0 ? new Set(acceptedAttributesList) : null
+  const acceptedAttributesSet = acceptedAttributeNames && Array.isArray(rawAcceptedAttrs) && rawAcceptedAttrs.length > 0 ? new Set(acceptedAttributeNames.names) : null
   // Attribute-only mode: accepted attributes are set, accepted tags are not (acceptedTags: 'all' is not attribute-only)
   const attributesOnly = (acceptedAttributesSet || attributeRules) && !acceptedTagsSet && !acceptAllTags
 
@@ -1319,8 +1331,8 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
         const shouldLintAttribute = attributeRules
           ? (attrNameLower != null && resolveElementAttributes(attributeRules, jsxElementName(parentElement?.name, aliases)).accepted.has(attrNameLower))
           : acceptedAttributesSet
-            ? (attrNameLower != null && acceptedAttributesSet.has(attrNameLower))
-            : (attrNameLower != null ? !ignoredAttributes.has(attrNameLower) : false)
+            ? (attrNameLower != null && (acceptedAttributesSet.has(attrNameLower) || acceptedAttributePatterns.some(re => re.test(String(rawAttrName)))))
+            : (attrNameLower != null ? !ignoredAttributes.has(attrNameLower) && !ignoredAttributePatterns.some(re => re.test(String(rawAttrName))) : false)
         if (shouldLintAttribute) {
           const text = node.value.trim()
           // Filter out: empty strings, URLs, numbers, and ellipsis

@@ -607,6 +607,52 @@ describe('Linter (core logic)', () => {
     expect(result.files['/src/App.tsx'].some(issue => issue.text.includes('NOT be flagged'))).toBe(false)
   })
 
+  it('acceptedAttributes entries with a * are patterns matched against the attribute name as written', async () => {
+    const customConfig: I18nextToolkitConfig = {
+      ...mockConfig,
+      extract: { ...mockConfig.extract },
+      lint: {
+        acceptedTags: 'all',
+        acceptedAttributes: ['*Label', '*Text', 'TITLE'],
+      },
+    }
+
+    const sampleCode = `
+      <Form>
+        <Field applyButtonLabel="Apply the filter" helperText="Helper words here" title="A plain name in another case" />
+        <Field context="not user facing text" label="lower case suffix does not match" data-testid="some-id" />
+      </Form>
+    `
+    vol.fromJSON({ '/src/App.tsx': sampleCode })
+
+    const result = await runLinter(customConfig)
+
+    const texts = result.files['/src/App.tsx'].map(i => i.text)
+    expect(texts.sort()).toEqual(['A plain name in another case', 'Apply the filter', 'Helper words here'])
+  })
+
+  it('ignoredAttributes entries with a * are patterns, a plain name stays case-insensitive', async () => {
+    const customConfig: I18nextToolkitConfig = {
+      ...mockConfig,
+      extract: { ...mockConfig.extract },
+      lint: {
+        acceptedAttributes: [],
+        ignoredAttributes: ['data-*', 'TITLE'],
+      },
+    }
+
+    const sampleCode = `
+      <div>
+        <p data-testid="a-test-id" data-foo="some foo value" title="A hardcoded title" subtitle="A hardcoded subtitle" />
+      </div>
+    `
+    vol.fromJSON({ '/src/App.tsx': sampleCode })
+
+    const result = await runLinter(customConfig)
+
+    expect(result.files['/src/App.tsx'].map(i => i.text)).toEqual(['A hardcoded subtitle'])
+  })
+
   it('acceptedAttributes should override ignoredAttributes (opt-in wins over ignore for attrs)', async () => {
     const customConfig: I18nextToolkitConfig = {
       ...mockConfig,
