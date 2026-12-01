@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.96.1
+
+- fix(lint): `checkInterpolationParams` no longer reports a formatter option passed at the root of the t() options
+  (`{ defaultValue: 'Betrag: {{amount, currency}}', amount, currency }`) as unused: with a formatted interpolation in
+  the string, i18next hands every option to the formatter. A regression in 1.96.0 for calls with a `defaultValue`
+  ([#375](https://github.com/i18next/i18next-cli/issues/375))
+
 ## 1.96.0
 
 - fix(sync): empty plural forms a language needs beyond the primary's (`_many` in French, `_few`/`_many` in Russian)
