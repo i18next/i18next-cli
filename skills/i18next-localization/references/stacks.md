@@ -47,17 +47,17 @@ Verified against the framework versions named. Prefer these over improvising.
 | Astro 7 | Built-in i18n routing + plain `i18next` at build time (no JavaScript in the browser) | [astro-i18n](https://www.locize.com/blog/astro-i18n) |
 | React (SPA) | `react-i18next` | [react-i18next](https://www.locize.com/blog/react-i18next) |
 | Vue (i18next path) | `i18next-vue` | [i18next-vue](https://www.locize.com/blog/i18next-vue) |
-| Remix | `remix-i18next` | [remix-i18next](https://www.locize.com/blog/remix-i18next) |
-| Side-by-side overview | React / Next / Vue / Angular / Svelte | [javascript-localization](https://www.locize.com/javascript-localization) |
+| Remix | Remix v2 became React Router v7 framework mode; the guide covers v7 and what changed from v2. An app still on Remix v2 stays on `remix-i18next` 6.x | [react-router-i18next](https://www.locize.com/blog/react-router-i18next) |
+| Other i18n libraries | react-intl, next-intl, vue-i18n, ngx-translate, Transloco, Lingui, Polyglot: files + `locize-cli`; most also from the CDN at runtime (not Lingui) | [libraries](https://www.locize.com/docs/integration/libraries) |
 
-## Guides that are known stale
+## Stacks without a current guide
 
-Tell the user before following these; the concepts hold but the setup does not.
+No verified guide exists for these; tell the user, and point them here rather than improvising.
 
-| Stack | Guide | Why |
+| Stack | Where | Why |
 |---|---|---|
-| Svelte | [svelte-i18n](https://www.locize.com/blog/svelte-i18n) | Svelte 3/4 legacy mount API, and covers `svelte-i18n` rather than i18next. For SvelteKit / Svelte 5 use `i18next-cli-plugin-svelte` and wire i18next directly. |
-| Angular | [angular-i18next](https://www.locize.com/blog/angular-i18next) | Written for the NgModule era (v12). Check the [angular-i18next repo](https://github.com/i18next/angular-i18next) for current examples. |
+| Svelte | [libraries](https://www.locize.com/docs/integration/libraries) | How a library other than i18next (such as `svelte-i18n`) connects: files + `locize-cli`, or the CDN at runtime. No Svelte-specific guide. For SvelteKit / Svelte 5 with i18next, use `i18next-cli-plugin-svelte`, wire i18next directly and connect Locize as in [i18next](https://www.locize.com/docs/integration/i18next). |
+| Angular | [angular-i18next repo](https://github.com/Romanchuk/angular-i18next) | The integration's own README and demo app (v22, 2026-11). No current Locize guide. |
 
 ## Where Nuxt and Astro differ
 
