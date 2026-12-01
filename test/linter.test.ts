@@ -1697,8 +1697,8 @@ describe('Linter (core logic)', () => {
     const texts = result.files['/src/App.tsx'].map(i => i.text)
     // "name" is required by the string but not provided
     expect(texts).toContain('Interpolation parameter "name" was not provided')
-    // "wrong" is provided but not used in the string
-    expect(texts).toContain('Parameter "wrong" is not used in translation string')
+    // "wrong" is not reported as unused: next to a formatted interpolation it may be a formatter option (#375)
+    expect(texts).not.toContain('Parameter "wrong" is not used in translation string')
   })
 
   // ── 3-argument t() form ────────────────────────────────────────────────────

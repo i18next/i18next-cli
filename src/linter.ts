@@ -16,7 +16,7 @@ import { getNestedValue } from './utils/nested-object.js'
 import { getOutputPath, globToRegex, loadTranslationFile } from './utils/file-utils.js'
 import { parse as parseHtml, type ASTNode } from 'html-parse-stringify'
 import type { JSXElementChild } from '@swc/core'
-import { loadMessageAnalyzer, lintMessageFormatResources, lintI18nextResources, interpolationNames, type MessageAnalyzer } from './utils/message-format.js'
+import { loadMessageAnalyzer, lintMessageFormatResources, lintI18nextResources, interpolationNames, hasFormattedInterpolation, type MessageAnalyzer } from './utils/message-format.js'
 import { applyLintBaseline, lintBaselinePath, readLintBaseline, writeLintBaseline } from './utils/lint-baseline.js'
 import { shouldShowFunnel, recordFunnelShown } from './utils/funnel-msg-tracker.js'
 import type { I18nextToolkitConfig, Logger, LintIssue, Plugin, LintPluginContext, ExtractedKey } from './types.js'
@@ -311,6 +311,10 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
     const namesOf = (list: string[]) => [...new Set(list.flatMap(str => analyze ? messageArgs(analyze, str) : interpolationNames(str, config.extract)))]
     const keys = namesOf(strings)
     const usedKeys = [...keys, ...namesOf(values.nested)]
+    // i18next hands every option of the call to the formatter (`{{amount, currency}}` with `{ amount, currency }`),
+    // so with a formatted interpolation a key that is no variable may be a formatter option: not reported as unused.
+    // ponytail: an unused key next to one goes unreported; a misspelt variable still shows as not provided.
+    const formatterOptions = !analyze && [...strings, ...values.nested].some(str => hasFormattedInterpolation(str, config.extract))
 
     // Only check for unused parameters if there is at least one interpolation key in the string
     if (keys.length > 0) {
@@ -333,7 +337,7 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
       for (const pk of paramKeys) {
         if (!fromReplace && isI18nextOptionKey(pk)) continue
         const isUsed = usedKeys.some(k => k === pk || k.split('.')[0] === pk)
-        if (!isUsed) {
+        if (!isUsed && !formatterOptions) {
           issues.push({
             text: `Parameter "${pk}" is not used in translation string`,
             line: issueLineNumber,
@@ -341,7 +345,7 @@ async function lintInterpolationParams (ast: any, code: string, config: I18nextT
           })
         }
       }
-      for (const pk of unusedKeys) {
+      for (const pk of formatterOptions ? [] : unusedKeys) {
         issues.push({
           text: `Parameter "${pk}" is not used in translation string`,
           line: issueLineNumber,

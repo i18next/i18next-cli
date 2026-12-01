@@ -16,15 +16,27 @@ const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
  * ponytail: i18next's defaults for unescapePrefix (`-`) and formatSeparator (`,`); custom ones are not read.
  */
 export function interpolationNames (value: string, extract: Pick<I18nextToolkitConfig['extract'], 'interpolationPrefix' | 'interpolationSuffix'>): string[] {
+  return interpolations(value, extract).map(({ name }) => name)
+}
+
+/**
+ * True when a value formats an interpolation (`{{amount, currency}}`, `{{d, datetime(month: long)}}`).
+ * i18next hands every option of the t() call to the formatter, so any of them may be a formatter option.
+ */
+export function hasFormattedInterpolation (value: string, extract: Pick<I18nextToolkitConfig['extract'], 'interpolationPrefix' | 'interpolationSuffix'>): boolean {
+  return interpolations(value, extract).some(({ formatted }) => formatted)
+}
+
+function interpolations (value: string, extract: Pick<I18nextToolkitConfig['extract'], 'interpolationPrefix' | 'interpolationSuffix'>): Array<{ name: string, formatted: boolean }> {
   const prefix = escapeRegExp(extract.interpolationPrefix ?? '{{')
   const suffix = escapeRegExp(extract.interpolationSuffix ?? '}}')
-  const names: string[] = []
+  const found: Array<{ name: string, formatted: boolean }> = []
   for (const [, inner] of value.matchAll(new RegExp(`${prefix}(.+?)${suffix}`, 'g'))) {
-    const name = inner.replace(/^-/, '').split(',')[0].trim()
+    const [name, ...format] = inner.replace(/^-/, '').split(',')
     // a brace means ICU (`one {{count} item}`) in a project without extract.messageFormat, not a variable
-    if (name && !/[{}]/.test(name)) names.push(name)
+    if (name.trim() && !/[{}]/.test(name)) found.push({ name: name.trim(), formatted: format.join(',').trim() !== '' })
   }
-  return names
+  return found
 }
 
 /** What an ICU or MF2 message uses. */
