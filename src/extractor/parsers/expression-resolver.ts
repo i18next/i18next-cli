@@ -920,6 +920,10 @@ export class ExpressionResolver {
   private objectMembersOf (expr: any): Record<string, string[]> | undefined {
     expr = this.unwrapNamespace(unwrapParens(expr))
     if (expr?.type === 'OptionalChainingExpression') return this.objectMembersOf(expr.base)
+    // `(row as Animal).type`, `row satisfies Animal`, `<Animal>row`: the members of the named type
+    if (expr?.type === 'TsAsExpression' || expr?.type === 'TsSatisfiesExpression' || expr?.type === 'TsTypeAssertion') {
+      return this.resolveTypeMembers(expr.typeAnnotation) ?? this.objectMembersOf(expr.expression)
+    }
     if (expr?.type === 'Identifier') return this.temporaryObjectVariables.get(expr.value) ?? this.objectVariables.get(expr.value)
     const callee = this.unwrapNamespace(expr?.callee)
     if (expr?.type === 'CallExpression' && callee?.type === 'Identifier') return this.sharedFunctionReturnMembers.get(callee.value)
