@@ -30,6 +30,17 @@ function componentPropsType (type: any): any {
   return COMPONENT_TYPES.has(name) ? type.typeParams?.params?.[0] : undefined
 }
 
+// The functions an object literal can hold as members
+const CALLBACK_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'MethodProperty'])
+
+// `Col[]` / `readonly Col[]` / `Array<Col>` / `ReadonlyArray<Col>` → `Col`
+function arrayElementType (type: any): any {
+  if (type?.type === 'TsArrayType') return type.elemType
+  if (type?.type === 'TsTypeOperator' && type.op === 'readonly') return arrayElementType(type.typeAnnotation)
+  const name = type?.type === 'TsTypeReference' ? type.typeName?.value : undefined
+  return name === 'Array' || name === 'ReadonlyArray' ? type.typeParams?.params?.[0] : undefined
+}
+
 // `memo(fn)` / `forwardRef(fn)` → `fn`, and which type argument types its props:
 // `memo<Props>` → 0, `forwardRef<Ref, Props>` → 1
 const PROPS_TYPE_ARG: Record<string, number> = { memo: 0, forwardRef: 1 }
@@ -83,6 +94,8 @@ export class ASTVisitors {
   private currentCode: string = ''
   // `const C: React.FC<Props> = (props) => …` → the function → `Props`
   private readonly componentPropsTypes = new WeakMap<any, any>()
+  // `const col: ColumnDef<Animal> = { accessorFn: (row) => … }` → the function → its parameter types
+  private readonly contextualParamTypes = new WeakMap<any, any[]>()
 
   /**
    * Creates a new AST visitor instance.
@@ -314,7 +327,8 @@ export class ASTVisitors {
       node.type === 'FunctionExpression' ||
       node.type === 'MethodDefinition' ||
       node.type === 'ClassMethod' ||
-      node.type === 'ObjectMethod'
+      node.type === 'ObjectMethod' ||
+      node.type === 'MethodProperty'
     ) {
       this.scopeManager.enterScope()
       isNewScope = true
@@ -327,12 +341,14 @@ export class ASTVisitors {
       }
 
       const params = (node.params && Array.isArray(node.params)) ? node.params : (node.params || [])
+      const contextualTypes = this.contextualParamTypes.get(node)
       for (const p of params) {
         // handle common param shapes: Identifier, AssignmentPattern (default), RestElement ignored
         let ident: any
         if (!p) continue
-        // The props of `const C: React.FC<Props> = (props) => …` are typed by `Props`
-        const inheritedType = p === params[0] ? this.componentPropsTypes.get(node) : undefined
+        // The props of `const C: React.FC<Props> = (props) => …` are typed by `Props`, the
+        // `row` of `accessorFn: (row) => …` in a `ColumnDef<Animal>` by `Animal`
+        const inheritedType = (p === params[0] ? this.componentPropsTypes.get(node) : undefined) ?? contextualTypes?.[params.indexOf(p)]
 
         // Destructured object param: `function f({ size }: IProps)`.
         // Bind each destructured local name to its interface member's values.
@@ -461,8 +477,15 @@ export class ASTVisitors {
         const propsType = componentPropsType(node.id?.typeAnnotation?.typeAnnotation)
         const init = unwrapParens(node.init)
         if (propsType && init) this.componentPropsTypes.set(reactWrapper(init)?.fn ?? init, propsType)
+        this.bindContextualCallbacks(node.id?.typeAnnotation?.typeAnnotation, init)
         break
       }
+      // `{ accessorFn: (row) => … } satisfies ColumnDef<Animal>`, `as` and `<ColumnDef<Animal>>{ … }`
+      case 'TsSatisfiesExpression':
+      case 'TsAsExpression':
+      case 'TsTypeAssertion':
+        this.bindContextualCallbacks(node.typeAnnotation, node.expression)
+        break
       case 'TSEnumDeclaration':
       case 'TsEnumDeclaration':
       case 'TsEnumDecl':
@@ -845,6 +868,34 @@ export class ASTVisitors {
       if (name) out.push({ name, typeNode: m.typeAnnotation?.typeAnnotation ?? m.typeAnnotation })
     }
     return out
+  }
+
+  /**
+   * Type the callbacks of an object literal by the type it is given (#376), as TypeScript
+   * does: `const col: ColumnDef<Animal> = { accessorFn: (row) => … }` types `row` by `Animal`.
+   * Arrays of them (`ColumnDef<Animal>[]`) too. A parameter's own annotation still wins.
+   */
+  private bindContextualCallbacks (type: any, init: any): void {
+    init = unwrapParens(init)
+    while (type?.type === 'TsParenthesizedType') type = type.typeAnnotation
+    if (!type || !init) return
+    if (init.type === 'ArrayExpression') {
+      const elemType = arrayElementType(type)
+      for (const elem of elemType ? (init.elements ?? []) : []) {
+        if (elem && !elem.spread) this.bindContextualCallbacks(elemType, elem.expression)
+      }
+      return
+    }
+    if (init.type !== 'ObjectExpression') return
+    // ponytail: a nested literal (`{ columns: [{ accessorFn }] }`) is not typed by its member's type
+    for (const prop of init.properties ?? []) {
+      // `accessorFn: (row) => …`, `accessorFn: function (row) { … }`, `accessorFn (row) { … }`
+      const fn = prop?.type === 'MethodProperty' ? prop : prop?.type === 'KeyValueProperty' ? unwrapParens(prop.value) : undefined
+      if (!CALLBACK_TYPES.has(fn?.type)) continue
+      const key = prop.key?.type === 'Identifier' || prop.key?.type === 'StringLiteral' ? prop.key.value : undefined
+      const types = key === undefined ? undefined : this.expressionResolver.memberParamTypes(type, key)
+      if (types?.some(Boolean)) this.contextualParamTypes.set(fn, types)
+    }
   }
 
   /**

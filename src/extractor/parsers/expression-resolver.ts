@@ -55,12 +55,34 @@ const memberByKey = (members: any[], key: string): any => {
   if (!index) {
     index = new Map()
     for (const m of members) {
-      const name = m?.type === 'TsPropertySignature' ? literalKey(m.key) : undefined
+      const name = m?.type === 'TsPropertySignature' || m?.type === 'TsMethodSignature' ? literalKey(m.key) : undefined
       if (name !== undefined && !index.has(name)) index.set(name, m)
     }
     memberIndex.set(members, index)
   }
   return index.get(key)
+}
+
+// A copy of a type with its type parameters replaced: `(row: TData) => TValue` with
+// TData -> Animal gives `(row: Animal) => TValue`
+const substituteTypeParams = (node: any, bound: Map<string, any>): any => {
+  if (Array.isArray(node)) return node.map(n => substituteTypeParams(n, bound))
+  if (!node || typeof node !== 'object') return node
+  if (node.type === 'TsTypeReference' && node.typeName?.type === 'Identifier' && !node.typeParams && bound.has(node.typeName.value)) {
+    return bound.get(node.typeName.value)
+  }
+  const copy: any = {}
+  for (const key in node) copy[key] = key === 'span' ? node[key] : substituteTypeParams(node[key], bound)
+  return copy
+}
+
+// `((row: T) => string) | undefined` -> the function type, if it is the only one
+const functionTypeOf = (type: any): any => {
+  while (type?.type === 'TsParenthesizedType') type = type.typeAnnotation
+  if (type?.type === 'TsFunctionType') return type
+  if (type?.type !== 'TsUnionType') return undefined
+  const fns = type.types.map(functionTypeOf).filter(Boolean)
+  return fns.length === 1 ? fns[0] : undefined
 }
 
 // The locals an object pattern binds, from the member map of the object it destructures: the
@@ -977,6 +999,45 @@ export class ExpressionResolver {
    */
   public getObjectTypeMembersRaw (name: string): any[] | undefined {
     return this.objectTypeMembersRaw.get(name)
+  }
+
+  /**
+   * The parameter types of the function member `memberName` of an object type, with the
+   * type's arguments put in: `accessorFn` of `ColumnDef<Animal>`, declared
+   * `accessorFn?: (row: TData) => TValue`, gives [Animal]. Types the callbacks of
+   * `const col: ColumnDef<Animal> = { accessorFn: (row) => … }` as TypeScript does (#376).
+   */
+  public memberParamTypes (tsType: any, memberName: string): any[] | undefined {
+    try {
+      while (tsType?.type === 'TsParenthesizedType') tsType = tsType.typeAnnotation
+      let members: any[] | undefined
+      const bound = new Map<string, any>()
+      if (tsType?.type === 'TsTypeLiteral') members = tsType.members
+      const name = tsType?.type === 'TsTypeReference' ? this.typeRefName(tsType) : undefined
+      if (name) {
+        // ponytail: interfaces and object type aliases only, no `extends`, utility types or intersections
+        members = this.objectTypeMembersRaw.get(name)
+        const args = tsType.typeParams?.params ?? []
+        // A missing argument takes its default, then its constraint: `TValue = unknown`
+        const params: any[] = this.objectTypeParams.get(name) ?? []
+        params.forEach((p, i) => {
+          const fallback = p.default ?? p.constraint
+          const arg = args[i] ?? (fallback && substituteTypeParams(fallback, bound))
+          if (p.name?.value) bound.set(p.name.value, arg ?? { type: 'TsKeywordType', kind: 'unknown' })
+        })
+      }
+      const member = Array.isArray(members) ? memberByKey(members, memberName) : undefined
+      const fn = member?.type === 'TsMethodSignature' ? member : functionTypeOf(member?.typeAnnotation?.typeAnnotation)
+      if (!fn) return undefined
+      // The function's own `<T>` hides the type's
+      for (const p of fn.typeParams?.parameters ?? []) bound.delete(p.name?.value)
+      // ponytail: the declaring module's own names resolve by their bare name in the caller's file
+      return (fn.params ?? []).map((p: any) => {
+        const type = p?.typeAnnotation?.typeAnnotation
+        return type && bound.size > 0 ? substituteTypeParams(type, bound) : type
+      })
+    } catch {}
+    return undefined
   }
 
   public resolveTypeMembers (tsType: any): Record<string, string[]> | undefined {
