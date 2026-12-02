@@ -42,6 +42,9 @@ describe('AGENT_PROMPT', () => {
     expect(AGENT_PROMPT).toContain('LOCIZE_API_KEY')
     expect(AGENT_PROMPT).toMatch(/enabled by default for new\s+projects/)
     expect(AGENT_PROMPT).toMatch(/NEVER put the API key\s+in client-side code/)
+    // the build tools' public prefixes put a key into the bundle as surely as code does
+    expect(AGENT_PROMPT).toContain('NEXT_PUBLIC_')
+    expect(AGENT_PROMPT).toMatch(/Leave saveMissing off/)
   })
 
   it('matches the snapshot embedded in the README', async () => {

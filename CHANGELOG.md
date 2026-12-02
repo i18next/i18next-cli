@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased
 
+- docs(localize): step 7 of the agent prompt (`--print-agent-prompt`, Locize only) also keeps the API key out of the
+  environment variables a build copies into the browser bundle (`VITE_`, `NEXT_PUBLIC_`, `PUBLIC_`, `NUXT_PUBLIC_`,
+  `REACT_APP_`) in a file a production build reads, leaves saveMissing off or to development, has production load a
+  published version instead of `latest`, and checks the production build for a key.
 - docs(skill): the stack table of the `i18next-localization` skill points to the pages that hold the content now: the
   React Router guide for Remix, the libraries page for other i18n libraries and Svelte, and the angular-i18next
   repository for Angular; the blog posts and the overview page it linked are leaving locize.com.

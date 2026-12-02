@@ -213,8 +213,14 @@ all commands.
    or a configured AI/MT provider.
 7. Optionally (Locize only) switch runtime loading to i18next-locize-backend
    (CDN delivery, so translation fixes go live without redeploying).
-   NEVER put the API key in client-side code; the CDN only needs the
-   project ID.
+   NEVER put the API key in client-side code, nor in an environment
+   variable the build copies into the browser bundle (VITE_, NEXT_PUBLIC_,
+   PUBLIC_, NUXT_PUBLIC_, REACT_APP_) in a file a production build reads;
+   the CDN only needs the project ID. Leave saveMissing off (extract and
+   locize-sync add new keys), or on in development only, with the key in a
+   git-ignored .env.development.local. In production load a version
+   published on purpose instead of latest. After the production build,
+   `grep -rlE "lz_(api|pat)_"` over its output folder must list no file.
 8. If the app needs loading, detection or formatting that i18next's modules
    do not cover, write a small plugin in the app instead of adding a package:
    https://www.i18next.com/principles/plugins (check it with the script in
