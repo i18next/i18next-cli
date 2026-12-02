@@ -14,6 +14,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - docs(skill): the stack table of the `i18next-localization` skill points to the pages that hold the content now: the
   React Router guide for Remix, the libraries page for other i18n libraries and Svelte, and the angular-i18next
   repository for Angular; the blog posts and the overview page it linked are leaving locize.com.
+- feat(extract): a callback in an object literal with a type annotation, `satisfies` or `as` gets its parameter types
+  from that type, as in TypeScript: in `const col: MRT_ColumnDef<Animal> = { accessorFn: (row) => … }`, `row` is an
+  `Animal`, so `` t(`table.animalType.${row.type}`) `` extracts every key without `(row: Animal)`. This covers arrays
+  (`MRT_ColumnDef<Animal>[]`), arrow functions, function expressions and method shorthand, and generic interfaces and
+  object type aliases with their type arguments substituted, so more keys are extracted than before. A type from a
+  library needs its `.d.ts` in `extract.input`. A method shorthand now has its own scope, so a `t` declared inside it no
+  longer changes the namespace of `t()` calls in the methods next to it
+  ([#376](https://github.com/i18next/i18next-cli/issues/376))
+- fix(extract): a member read through a type assertion resolves to the named type's values:
+  `` t(`animal.${(row as Animal).type}`) ``, also `satisfies`, `<Animal>row`, `const animal = raw as Animal` and
+  `const { type } = raw as Animal`
 
 ## 1.96.1
 
