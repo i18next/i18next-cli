@@ -204,6 +204,20 @@ class ModuleTable<V> extends Map<string, V> {
   }
 }
 
+/**
+ * A type parameter bound while a generic type is read: the string values of its argument (its
+ * default, then its constraint, when there is none), and the argument itself with the module and the
+ * bindings it was written in, so an object type argument gives its members: `Box<Foo>` with
+ * `value: T` has `value.bar` (#377). `fallback` is the default or the constraint behind an argument.
+ */
+interface TypeParamBinding {
+  values: string[]
+  node?: any
+  module?: string
+  outer: Map<string, TypeParamBinding>
+  fallback?: TypeParamBinding
+}
+
 // `T['a']` / `T[200]` -> 'a' / '200'
 const indexedKey = (type: any): string | undefined =>
   type?.indexType?.type === 'TsLiteralType' ? literalKey(type.indexType.literal) : undefined
@@ -297,8 +311,13 @@ export class ExpressionResolver {
 
   // Type parameters of generic object types, e.g. `type Base<T> = { type: T }`.
   private objectTypeParams: Map<string, any[]> = new ModuleTable(this)
-  // Values bound to type parameters while a generic type is being resolved.
-  private typeParamBindings: Map<string, string[]> = new Map()
+  // Type parameters bound while a generic type is being resolved (see TypeParamBinding)
+  private typeParamBindings: Map<string, TypeParamBinding> = new Map()
+  // Generic type aliases whose body is not an object literal, `type Ext<T> = T & { a: boolean }`,
+  // read again with the arguments of each use (#377)
+  private genericAliases: ModuleTable<{ params: any[], body: any }> = new ModuleTable(this)
+  // The aliases being instantiated, `module#name@memberDepth` (see instantiate)
+  private instantiating: Set<string> = new Set()
 
   // Shared (cross-file) member maps of functions returning an object type,
   // e.g. `const getAnimal = (): Animal => …` -> { getAnimal: { type: ['DUCK', 'DOG'] } }
@@ -777,6 +796,8 @@ export class ExpressionResolver {
         if (members) this.setShared(this.objectTypeTable, name, members)
         return
       }
+      // What follows is the alias used without arguments; `Ext<Foo>` reads the body again (instantiate)
+      if (params?.length && !this.replaying) this.genericAliases.set(name, { params, body: tsType })
       const vals = this.withTypeParams(params, undefined, () => this.resolvePossibleStringValuesFromType(tsType))
       if (vals.length > 0) {
         // Also share so importing files can resolve this alias by name
@@ -876,6 +897,7 @@ export class ExpressionResolver {
       this.objectTypeTable,
       this.objectTypeMembersRaw,
       this.objectTypeParams,
+      this.genericAliases,
     ]
     for (const [local, declared] of this.sharedImportAliases) {
       for (const table of tables) {
@@ -914,21 +936,41 @@ export class ExpressionResolver {
   }
 
   /**
-   * Run `fn` with the parameters of a generic type bound to the values of their
-   * arguments, falling back to each one's default and then its constraint, so
-   * that `type Base<T extends Kind> = { type: T }` used bare has `type: Kind`.
+   * Run `fn` with the parameters of a generic type bound to their arguments,
+   * falling back to each one's default and then its constraint, so that
+   * `type Base<T extends Kind> = { type: T }` used bare has `type: Kind`.
+   * An argument is read where it is written, in the current module with the
+   * current bindings; a default or a constraint where the type is declared
+   * (`declaredIn`), with the parameters before it. `fn` sees only the type's
+   * own parameters.
    */
-  private withTypeParams<T> (params: any[] | undefined, args: any[] | undefined, fn: () => T): T {
+  private withTypeParams<T> (params: any[] | undefined, args: any[] | undefined, fn: () => T, declaredIn = this.currentModule): T {
     if (!params?.length) return fn()
-    const values = params.map((p, i) => {
-      const arg = args?.[i] ?? p.default ?? p.constraint
-      return arg ? this.resolvePossibleStringValuesFromType(arg) : []
-    })
+    const outer = this.typeParamBindings
+    const caller = this.currentModule
+    const own = new Map<string, TypeParamBinding>()
+    for (const [i, p] of params.entries()) {
+      const declared = p.default ?? p.constraint
+      const fallback: TypeParamBinding | undefined = declared && { values: [], node: declared, module: declaredIn, outer: new Map(own) }
+      const fallbackValues = () => fallback ? (fallback.values = this.readIn(fallback.module, fallback.outer, () => this.resolvePossibleStringValuesFromType(declared))) : []
+      const arg = args?.[i]
+      const values = arg ? this.resolvePossibleStringValuesFromType(arg) : []
+      // An argument that gives nothing, `WithNone<K>` with a function's own `K extends Kind`,
+      // stands for any value of the constraint, as when the type is used bare
+      const binding: TypeParamBinding = arg
+        ? { values: values.length > 0 ? values : fallbackValues(), node: arg, module: caller, outer, fallback }
+        : { values: fallbackValues(), node: declared, module: declaredIn, outer: fallback?.outer ?? outer }
+      if (p.name?.value) own.set(p.name.value, binding)
+    }
+    return this.readIn(this.currentModule, own, fn)
+  }
+
+  // Run `fn` in `module` with `bindings`, as when reading a type where it is written
+  private readIn<T> (module: string | undefined, bindings: Map<string, TypeParamBinding>, fn: () => T): T {
     const saved = this.typeParamBindings
-    this.typeParamBindings = new Map(saved)
-    params.forEach((p, i) => { if (p.name?.value) this.typeParamBindings.set(p.name.value, values[i]) })
+    this.typeParamBindings = bindings
     try {
-      return fn()
+      return this.inModule(module, fn)
     } finally {
       this.typeParamBindings = saved
     }
@@ -1040,6 +1082,34 @@ export class ExpressionResolver {
     return undefined
   }
 
+  // The members of the argument bound to a type parameter, read where the argument is written,
+  // else those of its default or constraint
+  private boundMembers (bound: TypeParamBinding): Record<string, string[]> | undefined {
+    const members = bound.node ? this.readIn(bound.module, bound.outer, () => this.resolveTypeMembers(bound.node)) : undefined
+    return members ?? (bound.fallback && this.boundMembers(bound.fallback))
+  }
+
+  /**
+   * Read the body of a generic type alias that is not an object literal with the arguments of
+   * one use, in the module declaring it: `Ext<Foo>` with `type Ext<T> = T & { added: boolean }`
+   * reads `T & { added: boolean }` with T bound to Foo (#377). undefined when `name` is no such
+   * alias, null for an alias used in its own body at the same member depth: `type Rec<T> = T | Rec<T>`
+   * adds nothing more, while `next: Chain<T>` is read one level deeper, up to `maxMemberDepth`.
+   */
+  private instantiate<R> (name: string, args: any[], fn: (body: any) => R): R | undefined | null {
+    const alias = this.genericAliases.get(name)
+    if (!alias) return undefined
+    const module = this.genericAliases.declaringModule(name)
+    const reading = `${module}#${name}@${this.memberDepth}`
+    if (this.instantiating.has(reading)) return null
+    this.instantiating.add(reading)
+    try {
+      return this.withTypeParams(alias.params, args, () => this.inModule(module, () => fn(alias.body)), module)
+    } finally {
+      this.instantiating.delete(reading)
+    }
+  }
+
   public resolveTypeMembers (tsType: any): Record<string, string[]> | undefined {
     try {
       if (!tsType) return undefined
@@ -1067,13 +1137,19 @@ export class ExpressionResolver {
       }
       const name = tsType.type === 'TsTypeReference' ? this.typeRefName(tsType) : undefined
       if (name) {
-        // `Base<'DUCK'>` → instantiate the generic type's members with the argument
+        // `value: T` inside `Box<Foo>` → Foo's members
+        const bound = !tsType.typeParams ? this.typeParamBindings.get(name) : undefined
+        if (bound) return this.boundMembers(bound)
         const args = tsType.typeParams?.params
+        // `Ext<Foo>` with `type Ext<T> = T & { added: boolean }` → Foo's members and `added`
+        const instance = args?.length ? this.instantiate(name, args, body => this.resolveTypeMembers(body)) : undefined
+        if (instance !== undefined) return instance ?? undefined
+        // `Base<'DUCK'>` → instantiate the generic type's members with the argument
         const params = this.objectTypeParams.get(name)
         if (args?.length && params) {
           const raw = this.objectTypeMembersRaw.get(name) ?? []
           const module = this.objectTypeMembersRaw.declaringModule(name)
-          return this.withTypeParams(params, args, () => this.inModule(module, () => this.collectObjectTypeMembers(raw)))
+          return this.withTypeParams(params, args, () => this.inModule(module, () => this.collectObjectTypeMembers(raw)), module)
         }
         // `Omit<Foo, 'type'>`, `Pick<Foo, 'status'>`, `Partial<Foo>` → Foo's members, without or only the named ones
         if (args?.length && ['Omit', 'Pick', 'Partial', 'Required', 'Readonly', 'NonNullable'].includes(name)) {
@@ -1131,7 +1207,7 @@ export class ExpressionResolver {
       const name = obj?.type === 'TsTypeReference' && !obj.typeParams ? this.typeRefName(obj) : undefined
       const members = obj?.type === 'TsTypeLiteral'
         ? obj.members
-        : name && !this.objectTypeParams.has(name) ? this.objectTypeMembersRaw.get(name) : undefined
+        : name && !this.objectTypeParams.has(name) && !this.typeParamBindings.has(name) ? this.objectTypeMembersRaw.get(name) : undefined
       if (name) module = this.objectTypeMembersRaw.declaringModule(name) ?? module
       const member = Array.isArray(members) ? memberByKey(members, key) : undefined
       const node = member?.typeAnnotation?.typeAnnotation ?? member?.typeAnnotation
@@ -1810,7 +1886,16 @@ export class ExpressionResolver {
       if (typeName) {
         // Inside a generic type: the parameter's argument, default or constraint
         const bound = this.typeParamBindings.get(typeName)
-        if (bound) return bound
+        if (bound) return bound.values
+
+        // `WithNone<'a' | 'b'>` with `type WithNone<T extends string> = T | 'none'`: the
+        // argument's values, not the constraint's the alias was captured with (#377)
+        const args = (type as any).typeParams?.params
+        const instance = args?.length
+          ? this.instantiate(typeName, args, body => this.resolvePossibleStringValuesFromType(body, returnEmptyStrings))
+          : undefined
+        if (instance === null) return []
+        if (instance?.length) return [...new Set(instance)]
 
         // 1. Check type alias table first (exact match for string-literal unions)
         const aliasVals = this.sharedTypeAliasTable.get(typeName)
