@@ -25,6 +25,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(extract): a member read through a type assertion resolves to the named type's values:
   `` t(`animal.${(row as Animal).type}`) ``, also `satisfies`, `<Animal>row`, `const animal = raw as Animal` and
   `const { type } = raw as Animal`
+- fix(extract): generic types are read with the type arguments written where they are used. A type alias whose body is
+  not an object literal, `type ExtendedObject<T> = T & { addedProperty: boolean }`, resolves with the arguments of each
+  use, and an object type passed as an argument gives its members, so `const x: ExtendedObject<Foo>`,
+  `ExtendedObject<Foo>['bar']`, `Box<Foo>` with `value: T` and formik's `FormikProps<Values>` extract their keys (a type
+  from a library needs its `.d.ts` in `extract.input`). Such an alias used with an argument resolves to the argument
+  instead of its constraint: `Only<'c'>` with `type Only<T extends Kind> = T` gives only `'c'` where it gave every
+  `Kind`, so fewer keys are extracted for it. An argument the extractor cannot read (a function's own type parameter, a
+  type from a package that is not scanned) still stands for its constraint, and a default is read in the file that
+  declares it. A value whose type TypeScript infers, `const x = addProperty(foo)`, still needs its type written
+  ([#377](https://github.com/i18next/i18next-cli/issues/377))
 
 ## 1.96.1
 
