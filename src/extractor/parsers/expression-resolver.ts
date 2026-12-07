@@ -76,6 +76,16 @@ const substituteTypeParams = (node: any, bound: Map<string, any>): any => {
   return copy
 }
 
+// An interface's `extends CoreRow<T>` / `extends NS.CoreRow<T>` (SWC: an expression with type
+// arguments) -> the type reference `CoreRow<T>` / `NS.CoreRow<T>`
+const heritageTypeRef = (heritage: any): any => {
+  const entity = (e: any): any => e?.type === 'MemberExpression'
+    ? { type: 'TsQualifiedName', left: entity(e.object), right: e.property }
+    : e?.type === 'Identifier' ? e : undefined
+  const typeName = entity(heritage?.expression)
+  return typeName && { type: 'TsTypeReference', span: heritage.span, typeName, typeParams: heritage.typeArguments }
+}
+
 // `((row: T) => string) | undefined` -> the function type, if it is the only one
 const functionTypeOf = (type: any): any => {
   while (type?.type === 'TsParenthesizedType') type = type.typeAnnotation
@@ -289,6 +299,14 @@ export class ExpressionResolver {
   private objectTypeTable: Map<string, Record<string, string[]>> = new ModuleTable(this)
   // Raw TS member nodes of local interfaces / object type aliases, keyed by type name.
   private objectTypeMembersRaw: ModuleTable<any[]> = new ModuleTable(this)
+  // The bases of an interface as type references, `interface Row<T> extends CoreRow<T>, Plain`
+  // → [`CoreRow<T>`, `Plain`], and the interfaces whose bases are being read (see withInherited)
+  private interfaceBases: ModuleTable<any[]> = new ModuleTable(this)
+  private inheriting: Set<string> = new Set()
+  // Set while a generic interface or type alias is captured with only its defaults and constraints:
+  // inherited members are left out there and read when the type is used with arguments. TanStack
+  // Table's dozens of generic interfaces extending each other took seconds over the pre-scan rounds.
+  private capturingGeneric = 0
 
   // Temporary per-scope bindings for identifiers holding an object-shaped type,
   // e.g. `function f(props: IProps)` -> { props: { size: ['all','next'] } }.
@@ -792,20 +810,20 @@ export class ExpressionResolver {
       // `type IProps = { size: ChangeType }` — object shape, not a string union.
       if (tsType.type === 'TsTypeLiteral') {
         if (!this.replaying) this.setObjectTypeRaw(name, tsType.members, params)
-        const members = this.withTypeParams(params, undefined, () => this.collectObjectTypeMembers(tsType.members))
+        const members = this.withDeclaredParams(params, () => this.collectObjectTypeMembers(tsType.members))
         if (members) this.setShared(this.objectTypeTable, name, members)
         return
       }
       // What follows is the alias used without arguments; `Ext<Foo>` reads the body again (instantiate)
       if (params?.length && !this.replaying) this.genericAliases.set(name, { params, body: tsType })
-      const vals = this.withTypeParams(params, undefined, () => this.resolvePossibleStringValuesFromType(tsType))
+      const vals = this.withDeclaredParams(params, () => this.resolvePossibleStringValuesFromType(tsType))
       if (vals.length > 0) {
         // Also share so importing files can resolve this alias by name
         this.setShared(this.sharedTypeAliasTable, name, vals)
         return
       }
       // `type Animal = Duck | Dog`, `type Duck = Base<'DUCK'> & { fly: true }`
-      const members = this.withTypeParams(params, undefined, () => this.resolveTypeMembers(tsType))
+      const members = this.withDeclaredParams(params, () => this.resolveTypeMembers(tsType))
       if (members) this.setShared(this.objectTypeTable, name, members)
     } catch {
       // noop
@@ -898,6 +916,7 @@ export class ExpressionResolver {
       this.objectTypeMembersRaw,
       this.objectTypeParams,
       this.genericAliases,
+      this.interfaceBases,
     ]
     for (const [local, declared] of this.sharedImportAliases) {
       for (const table of tables) {
@@ -921,8 +940,15 @@ export class ExpressionResolver {
       this.declare(name)
       if (this.recording) this.replays.push(this.inCurrentFile(() => this.captureInterfaceDeclaration(node)))
       const params = node.typeParams?.parameters
-      if (!this.replaying && Array.isArray(node?.body?.body)) this.setObjectTypeRaw(name, node.body.body, params)
-      const members = this.withTypeParams(params, undefined, () => this.collectObjectTypeMembers(node?.body?.body))
+      const bases = (node.extends ?? []).map(heritageTypeRef).filter(Boolean)
+      if (!this.replaying && Array.isArray(node?.body?.body)) {
+        this.setObjectTypeRaw(name, node.body.body, params)
+        if (bases.length > 0) this.interfaceBases.set(name, bases)
+        else this.interfaceBases.delete(name)
+      }
+      // A generic interface gets its inherited members when it is used with arguments (resolveTypeMembers)
+      const members = this.withDeclaredParams(params, () =>
+        this.withInherited(name, bases, node?.body?.body, this.collectObjectTypeMembers(node?.body?.body)))
       if (members) this.setShared(this.objectTypeTable, name, members)
     } catch {
       // noop
@@ -933,6 +959,8 @@ export class ExpressionResolver {
     this.objectTypeMembersRaw.set(name, members)
     if (params?.length) this.objectTypeParams.set(name, params)
     else this.objectTypeParams.delete(name)
+    // an interface sets its bases after this; an object type alias has none
+    this.interfaceBases.delete(name)
   }
 
   /**
@@ -963,6 +991,18 @@ export class ExpressionResolver {
       if (p.name?.value) own.set(p.name.value, binding)
     }
     return this.readIn(this.currentModule, own, fn)
+  }
+
+  // A declaration read on its own, with its type parameters bound to their defaults and constraints;
+  // for a generic one, inherited members are left out meanwhile (see capturingGeneric)
+  private withDeclaredParams<T> (params: any[] | undefined, fn: () => T): T {
+    if (!params?.length) return fn()
+    this.capturingGeneric++
+    try {
+      return this.withTypeParams(params, undefined, fn)
+    } finally {
+      this.capturingGeneric--
+    }
   }
 
   // Run `fn` in `module` with `bindings`, as when reading a type where it is written
@@ -1082,6 +1122,38 @@ export class ExpressionResolver {
     return undefined
   }
 
+  /**
+   * `own`, the members an interface declares, over the members it inherits from `bases`:
+   * `interface Row<T> extends CoreRow<T>` has CoreRow's `original` with T bound as for Row (#380).
+   * Runs in the module declaring the interface, with its parameters bound. A member the interface
+   * declares itself replaces an inherited one, as in TypeScript. Interfaces that extend each other
+   * stop at the second visit at the same member depth.
+   */
+  private withInherited (name: string, bases: any[] | undefined, ownRaw: any[] | undefined, own: Record<string, string[]> | undefined): Record<string, string[]> | undefined {
+    // ponytail: inherited members are read for the type itself and one level down (`row.original`,
+    // `props.row.original`), not for `cell.row.original`: TanStack Table's generic interfaces
+    // extend each other so widely that every level took the 386 ms of material-react-table's
+    // and TanStack's declaration files up by about 230 ms. Nothing is cached either, so a diamond of
+    // generic interfaces many levels deep costs 2^depth per use; real libraries are flat.
+    if (!bases?.length || this.memberDepth > 1 || this.capturingGeneric > 0) return own
+    const reading = `${this.currentModule}#${name}@${this.memberDepth}`
+    if (this.inheriting.has(reading)) return own
+    this.inheriting.add(reading)
+    try {
+      const declared = new Set((ownRaw ?? []).map((m: any) => literalKey(m?.key)).filter((k: any) => k !== undefined))
+      const merged: Record<string, string[]> = {}
+      for (const base of bases) {
+        for (const [path, vals] of Object.entries(this.resolveTypeMembers(base) ?? {})) {
+          if (!declared.has(path.split('.')[0])) merged[path] = vals
+        }
+      }
+      Object.assign(merged, own)
+      return Object.keys(merged).length > 0 ? merged : undefined
+    } finally {
+      this.inheriting.delete(reading)
+    }
+  }
+
   // The members of the argument bound to a type parameter, read where the argument is written,
   // else those of its default or constraint
   private boundMembers (bound: TypeParamBinding): Record<string, string[]> | undefined {
@@ -1144,12 +1216,16 @@ export class ExpressionResolver {
         // `Ext<Foo>` with `type Ext<T> = T & { added: boolean }` → Foo's members and `added`
         const instance = args?.length ? this.instantiate(name, args, body => this.resolveTypeMembers(body)) : undefined
         if (instance !== undefined) return instance ?? undefined
-        // `Base<'DUCK'>` → instantiate the generic type's members with the argument
+        // `Base<'DUCK'>` → instantiate the generic type's members with the argument; a generic
+        // interface with bases also bare, `Row` with `Row<T = Animal> extends CoreRow<T>`, as its
+        // capture left the inherited members out
         const params = this.objectTypeParams.get(name)
-        if (args?.length && params) {
+        const bases = params ? this.interfaceBases.get(name) : undefined
+        if (params && (args?.length || bases)) {
           const raw = this.objectTypeMembersRaw.get(name) ?? []
           const module = this.objectTypeMembersRaw.declaringModule(name)
-          return this.withTypeParams(params, args, () => this.inModule(module, () => this.collectObjectTypeMembers(raw)), module)
+          return this.withTypeParams(params, args, () => this.inModule(module, () =>
+            this.withInherited(name, bases, raw, this.collectObjectTypeMembers(raw))), module)
         }
         // `Omit<Foo, 'type'>`, `Pick<Foo, 'status'>`, `Partial<Foo>` → Foo's members, without or only the named ones
         if (args?.length && ['Omit', 'Pick', 'Partial', 'Required', 'Readonly', 'NonNullable'].includes(name)) {
