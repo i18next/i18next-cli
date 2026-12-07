@@ -527,7 +527,6 @@ export class ScopeManager {
     let defaultNs: string | undefined
     let namespaces: string[] | undefined
     let altNs: string[] | undefined
-    let keyPrefix: string | undefined
 
     // Early detect useTranslation(lng, ns) for built-in hook name only
     const first = callExpr.arguments?.[0]?.expression
@@ -553,25 +552,7 @@ export class ScopeManager {
       kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]?.expression
     }
 
-    if (kpArg?.type === 'ObjectExpression') {
-      const kp = getObjectPropValue(
-        kpArg,
-        'keyPrefix',
-        this.resolveSimpleStringIdentifier.bind(this)
-      )
-      if (typeof kp === 'string') {
-        keyPrefix = kp
-      }
-    } else if (kpArg?.type === 'StringLiteral') {
-      keyPrefix = kpArg.value
-    } else if (kpArg?.type === 'Identifier') {
-      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.value)
-    } else if (kpArg?.type === 'TemplateLiteral') {
-      const tpl = kpArg as TemplateLiteral
-      if ((tpl.expressions || []).length === 0) {
-        keyPrefix = tpl.quasis?.[0]?.cooked ?? undefined
-      }
-    }
+    const keyPrefix = this.resolveKeyPrefixArg(kpArg)
 
     const info: ScopeInfo = { defaultNs, namespaces, altNs, keyPrefix }
 
@@ -621,6 +602,32 @@ export class ScopeManager {
     if (defaultNs || keyPrefix) {
       this.setVarInScope(variableName, { defaultNs, keyPrefix })
     }
+  }
+
+  /**
+   * The keyPrefix of `useTranslation(ns, { keyPrefix })`: the options object, or a string,
+   * constant or plain template literal.
+   */
+  private resolveKeyPrefixArg (kpArg: Expression | undefined): string | undefined {
+    if (kpArg?.type === 'ObjectExpression') {
+      const kp = getObjectPropValue(kpArg, 'keyPrefix', this.resolveSimpleStringIdentifier.bind(this))
+      return typeof kp === 'string' ? kp : undefined
+    }
+    if (kpArg?.type === 'StringLiteral') return kpArg.value
+    if (kpArg?.type === 'Identifier') return this.resolveSimpleStringIdentifier(kpArg.value)
+    if (kpArg?.type === 'TemplateLiteral' && (kpArg.expressions || []).length === 0) return kpArg.quasis?.[0]?.cooked ?? undefined
+    return undefined
+  }
+
+  /**
+   * The scope of a `t` that react-i18next binds like `useTranslation(ns, { keyPrefix })` does:
+   * the `t` prop of `withTranslation(ns, { keyPrefix })(Component)` and the `t` of
+   * `<Translation ns={ns} keyPrefix={keyPrefix}>{(t) => …}</Translation>`.
+   */
+  resolveTranslationScope (nsArg: Expression | undefined, kpArg: Expression | undefined): ScopeInfo | undefined {
+    const { defaultNs, namespaces, altNs } = this.resolveNsArg(nsArg)
+    const keyPrefix = this.resolveKeyPrefixArg(kpArg)
+    return defaultNs !== undefined || keyPrefix !== undefined ? { defaultNs, namespaces, altNs, keyPrefix } : undefined
   }
 
   /**
@@ -875,7 +882,6 @@ export class ScopeManager {
     const kpArgIndex = hookConfig.keyPrefixArg ?? 1
 
     let defaultNs: string | undefined
-    let keyPrefix: string | undefined
 
     const first = callExpr.arguments?.[0]?.expression
     const second = callExpr.arguments?.[1]?.expression
@@ -911,25 +917,7 @@ export class ScopeManager {
       kpArg = kpArgIndex === -1 ? undefined : callExpr.arguments?.[kpArgIndex]?.expression
     }
 
-    if (kpArg?.type === 'ObjectExpression') {
-      const kp = getObjectPropValue(
-        kpArg,
-        'keyPrefix',
-        this.resolveSimpleStringIdentifier.bind(this)
-      )
-      if (typeof kp === 'string') {
-        keyPrefix = kp
-      }
-    } else if (kpArg?.type === 'StringLiteral') {
-      keyPrefix = kpArg.value
-    } else if (kpArg?.type === 'Identifier') {
-      keyPrefix = this.resolveSimpleStringIdentifier(kpArg.value)
-    } else if (kpArg?.type === 'TemplateLiteral') {
-      const tpl = kpArg as TemplateLiteral
-      if ((tpl.expressions || []).length === 0) {
-        keyPrefix = tpl.quasis?.[0]?.cooked ?? undefined
-      }
-    }
+    const keyPrefix = this.resolveKeyPrefixArg(kpArg)
 
     return { defaultNs, keyPrefix }
   }

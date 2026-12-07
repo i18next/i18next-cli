@@ -197,7 +197,8 @@ function mayContainExtractionSite (code: string, config: Omit<I18nextToolkitConf
   let re = extractionSiteRegexes.get(config)
   if (!re) {
     const calls = new Set(['t'])
-    const names = new Set(['getFixedT', 'TFunction'])
+    // `<Translation>` and `withTranslation` pass a `t` that may be named anything
+    const names = new Set(['getFixedT', 'TFunction', 'Translation', 'withTranslation'])
     for (const fn of config.extract.functions || ['t', '*.t']) {
       // 'tProps.*' matches any `tProps.<x>(` call, so the prefix is what to look for
       if (fn.endsWith('.*')) names.add(fn.slice(0, -2).split('.').pop()!)
