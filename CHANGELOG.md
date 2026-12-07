@@ -28,6 +28,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `node_modules/@tanstack/table-core/build/lib/**/*.d.ts` in `extract.input`. Inherited members are read for the type
   and one level down (`row.original`, `props.row.original`), not two (`cell.row.original`), and not for a callback or a
   `t: TFunction<'ns'>` declared in a base ([#380](https://github.com/i18next/i18next-cli/issues/380))
+- fix(extract): the type argument of `useMemo<T>` (also `React.useMemo`) types the value its function returns, and that
+  of `useState<T>` its value or the value its function returns, as an annotation does; without a type argument, the
+  declared type of the variable a `useMemo` is assigned to does the same. In
+  `` useMemo<MRT_ColumnDef<Animal>[]>(() => [{ accessorFn: (row) => t(`animal.${row.type}`) }], []) ``, as the
+  material-react-table docs write their columns, `row` is an `Animal` (with material-react-table's declarations in
+  `extract.input`, see above), so more keys are extracted than before. TanStack Table's own `ColumnDef<Animal>` is a
+  union and is still not read ([#381](https://github.com/i18next/i18next-cli/issues/381))
+- fix(extract): the values a function without a return type returns leave out the returns of an object method, getter,
+  setter or class in its body: `` function kind () { const o = { m () { return 'a' } }; return 'b' } `` with
+  `` t(`k.${kind()}`) `` extracted `k.a` as well as `k.b`
 
 ## 1.97.0
 
