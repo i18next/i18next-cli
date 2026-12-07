@@ -245,6 +245,16 @@ describe('extractor: namespace of react-i18next <Translation> and withTranslatio
       expect(orders).toBeUndefined()
     })
 
+    it('binds t destructured from props typed TFunction<ns>, also renamed, without withTranslation', async () => {
+      const { orders, translation } = await extractFrom(`
+        import type { TFunction } from 'i18next'
+        export const A = (props: { t: TFunction<'orders'> }) => { const { t } = props; return t('a', 'A') }
+        export const B = (props: { t: TFunction<'orders'> }) => { const { t: tr } = props; return tr('b', 'B') }
+      `)
+      expect(orders).toEqual({ a: 'A', b: 'B' })
+      expect(translation).toBeUndefined()
+    })
+
     it('binds a renamed t prop of withTranslation() without a namespace', async () => {
       const { translation } = await extractFrom(`
         import { withTranslation } from 'react-i18next'
