@@ -4,7 +4,7 @@ import { ScopeManager } from '../parsers/scope-manager.js'
 import { ExpressionResolver } from '../parsers/expression-resolver.js'
 import { CallExpressionHandler } from '../parsers/call-expression-handler.js'
 import { JSXHandler } from '../parsers/jsx-handler.js'
-import { unwrapParens } from '../parsers/ast-utils.js'
+import { returnExpressions, unwrapParens } from '../parsers/ast-utils.js'
 
 /**
  * Array iteration methods whose callback we can bind, mapped to the position of
@@ -53,6 +53,21 @@ function reactWrapper (node: any): { fn: any, propsTypeIndex: number } | undefin
 
 const FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'])
 const CLASS_TYPES = new Set(['ClassDeclaration', 'ClassExpression'])
+
+// `useMemo<T>(() => value, deps)`, `React.useMemo<T>(…)`, `useState<T>(() => value)` and
+// `useState<T>(value)`: the function returns a value of that type, and `useState` may also take
+// the value itself, so the value is typed by it like an annotated one, as in
+// `useMemo<MRT_ColumnDef<Animal>[]>(() => [{ accessorFn: (row) => … }], [])` (#381). Without a
+// type argument, the type of the variable `useMemo` is assigned to does the same (`declared`);
+// not for `useState`, which returns a `[value, setValue]` pair.
+const FACTORY_HOOKS = new Set(['useMemo', 'useState'])
+function hookValues (node: any, declared?: any): { type: any, values: any[] } | undefined {
+  const name = node?.callee?.type === 'MemberExpression' ? node.callee.property?.value : node?.callee?.value
+  const type = FACTORY_HOOKS.has(name) ? (node.typeArguments?.params?.[0] ?? (name === 'useMemo' ? declared : undefined)) : undefined
+  const arg = type && unwrapParens(node.arguments?.[0]?.expression)
+  if (arg?.type === 'ArrowFunctionExpression' || arg?.type === 'FunctionExpression') return { type, values: returnExpressions(arg) }
+  return arg && name === 'useState' ? { type, values: [arg] } : undefined
+}
 
 // The value of a JSX attribute: `ns="a"` → the string, `ns={['a', 'b']}` → the expression
 function jsxAttributeValue (element: any, name: string): any {
@@ -508,6 +523,10 @@ export class ASTVisitors {
         const init = unwrapParens(node.init)
         if (propsType && init) this.componentPropsTypes.set(reactWrapper(init)?.fn ?? init, propsType)
         this.bindContextualCallbacks(node.id?.typeAnnotation?.typeAnnotation, init)
+        // `const cols: ColumnDef<Animal>[] = useMemo(() => [...], [])`: TypeScript takes the hook's
+        // type argument from the variable's type
+        const declaredHook = init?.type === 'CallExpression' && !init.typeArguments ? hookValues(init, node.id?.typeAnnotation?.typeAnnotation) : undefined
+        for (const value of declaredHook?.values ?? []) this.bindContextualCallbacks(declaredHook!.type, value)
         this.bindDestructuredT(node.id, init)
         break
       }
@@ -545,6 +564,9 @@ export class ASTVisitors {
         const wrapper = reactWrapper(node)
         const propsType = wrapper && node.typeArguments?.params?.[wrapper.propsTypeIndex]
         if (propsType && wrapper.fn) this.componentPropsTypes.set(wrapper.fn, propsType)
+        // `useMemo<ColumnDef<Animal>[]>(() => [{ accessorFn: (row) => … }], [])`
+        const hook = hookValues(node)
+        for (const value of hook?.values ?? []) this.bindContextualCallbacks(hook!.type, value)
         break
       }
       case 'NewExpression':

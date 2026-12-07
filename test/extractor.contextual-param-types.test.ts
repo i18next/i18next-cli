@@ -129,3 +129,63 @@ describe('extractor: callback parameters typed by an annotated object literal (#
     `)).toEqual(['translation:animal.CAT'])
   })
 })
+
+describe('extractor: the type argument of useMemo and useState types the value their function returns (#381)', () => {
+  beforeEach(() => {
+    vol.reset()
+  })
+
+  it('types the columns of useMemo<MRT_ColumnDef<Animal>[]>, as the material-react-table docs write them', async () => {
+    expect(await keysOf(`${ANIMAL}
+      import React, { useMemo } from 'react';
+      export const useColumns = (t: TFunction) => {
+        const a = useMemo<MRT_ColumnDef<Animal>[]>(() => [{ accessorFn: (row) => t(\`a.\${row.type}\`) }], [t]);
+        const b = useMemo<MRT_ColumnDef<Animal>[]>(() => {
+          if (!t) return [];
+          return [{ accessorFn: (row) => t(\`b.\${row.type}\`) }];
+        }, [t]);
+        const c = React.useMemo<MRT_ColumnDef<Animal>>(function () { return { accessorFn: (row) => t(\`c.\${row.type}\`) } }, [t]);
+        return [a, b, c];
+      };
+    `)).toEqual([
+      'translation:a.DOG', 'translation:a.DUCK', 'translation:b.DOG', 'translation:b.DUCK',
+      'translation:c.DOG', 'translation:c.DUCK',
+    ])
+  })
+
+  it('types the lazy initial state of useState<T>, and not the return of a nested function', async () => {
+    expect(await keysOf(`${ANIMAL}
+      import { useMemo, useState } from 'react';
+      export const useColumns = (t: TFunction) => {
+        const [cols] = useState<MRT_ColumnDef<Animal>[]>(() => [{ accessorFn: (row) => t(\`s.\${row.type}\`) }]);
+        const other = useMemo<MRT_ColumnDef<Animal>[]>(() => {
+          const make = () => { return [{ accessorFn: (row) => t(\`n.\${row.type}\`) }] };
+          return make();
+        }, [t]);
+        return [cols, other];
+      };
+    `)).toEqual(['translation:s.DOG', 'translation:s.DUCK'])
+  })
+
+  it('types a useState<T> value, a parenthesised object and a useMemo assigned to a typed variable', async () => {
+    expect(await keysOf(`${ANIMAL}
+      import { useMemo, useState } from 'react';
+      export const useColumns = (t: TFunction) => {
+        const [cols] = useState<MRT_ColumnDef<Animal>[]>([{ accessorFn: (row) => t(\`v.\${row.type}\`) }]);
+        const one = useMemo<MRT_ColumnDef<Animal>>(() => ({ accessorFn: (row) => t(\`p.\${row.type}\`) }), [t]);
+        const typed: MRT_ColumnDef<Animal>[] = useMemo(() => [{ accessorFn: (row) => t(\`d.\${row.type}\`) }], [t]);
+        return [cols, one, typed];
+      };
+    `)).toEqual([
+      'translation:d.DOG', 'translation:d.DUCK', 'translation:p.DOG', 'translation:p.DUCK',
+      'translation:v.DOG', 'translation:v.DUCK',
+    ])
+  })
+
+  it('leaves useCallback<T> alone: its type argument types the function, not what it returns', async () => {
+    expect(await keysOf(`${ANIMAL}
+      import { useCallback } from 'react';
+      export const useMake = (t: TFunction) => useCallback<() => MRT_ColumnDef<Animal>[]>(() => [{ accessorFn: (row) => t(\`c.\${row.type}\`) }], [t]);
+    `)).toEqual([])
+  })
+})

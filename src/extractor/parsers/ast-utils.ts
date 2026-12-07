@@ -331,6 +331,36 @@ export function unwrapParens<T> (expr: T): T {
   return current
 }
 
+// The nodes whose `return` statements belong to another function than the one around them
+const NESTED_RETURN_SCOPES = new Set([
+  'FunctionDeclaration', 'FunctionExpression', 'ArrowFunctionExpression',
+  'ClassDeclaration', 'ClassExpression', 'MethodProperty', 'GetterProperty', 'SetterProperty',
+])
+
+/**
+ * What a function returns: the expression body of an arrow function, or the arguments of the
+ * `return` statements of its body, not those of a function, class or object method nested in it
+ * (`{ m () { return 'a' } }` inside the body returns nothing for the outer function).
+ */
+export function returnExpressions (fn: any): any[] {
+  const body = fn?.body
+  if (!body) return []
+  // swc >= 1.16 types function bodies as 'FunctionBody', older versions as 'BlockStatement'
+  if (body.type !== 'BlockStatement' && body.type !== 'FunctionBody') return [body]
+  const collected: any[] = []
+  const visit = (node: any): void => {
+    if (!node || typeof node !== 'object' || NESTED_RETURN_SCOPES.has(node.type)) return
+    if (Array.isArray(node)) return node.forEach(visit)
+    if (node.type === 'ReturnStatement') {
+      if (node.argument) collected.push(node.argument)
+      return
+    }
+    for (const key in node) if (key !== 'span') visit(node[key])
+  }
+  visit(body.stmts)
+  return collected
+}
+
 /**
  * Finds and returns the full property node (KeyValueProperty) for the given
  * property name from an ObjectExpression.
