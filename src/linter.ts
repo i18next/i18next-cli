@@ -81,18 +81,17 @@ function getCalleeNames (node: any): { calleeName: string, fullCalleeName: strin
 }
 
 // Returns true when a CallExpression's callee matches one of the configured
-// translation functions (config.extract.functions, default ['t', '*.t']).
+// translation functions (config.extract.functions, default ['t', '*.t']) and none of
+// `lint.ignoredFunctions` (marker functions whose calls are extracted but not linted, #382).
 function isTranslationCall (node: any, config: I18nextToolkitConfig): boolean {
   if (!node || node.type !== 'CallExpression') return false
   const { calleeName, fullCalleeName } = getCalleeNames(node)
-  const fnPatterns = config.extract.functions || ['t', '*.t']
-  for (const pattern of fnPatterns) {
-    if (matchesFunctionPattern(fullCalleeName, pattern)) return true
+  const matches = (patterns: string[]) => patterns.some(pattern =>
+    matchesFunctionPattern(fullCalleeName, pattern) ||
     // Backwards-compatible: '*.X' also matches a call whose last segment is X
     // (covers computed member expressions where the full chain is unavailable).
-    if (pattern.startsWith('*.') && calleeName === pattern.slice(2)) return true
-  }
-  return false
+    (pattern.startsWith('*.') && calleeName === pattern.slice(2)))
+  return matches(config.extract.functions || ['t', '*.t']) && !matches(config.lint?.ignoredFunctions ?? [])
 }
 
 // The argument names of an ICU or MF2 message; none when it does not parse (`lint` reports

@@ -348,6 +348,14 @@ export interface I18nextToolkitConfig {
     /** Enable linting for interpolation parameter errors in translation calls (default: true) */
     checkInterpolationParams?: boolean;
 
+    /**
+     * Functions of `extract.functions` whose calls are extracted but not linted, with the same names
+     * and patterns (`'mk'`, `'errors.*'`): a marker like `mk('… {{id}}.')` that only marks a key and
+     * gets its values later, from `t(error.message, error.params)`. Neither `checkInterpolationParams`
+     * nor the concatenation checks look at these calls.
+     */
+    ignoredFunctions?: string[];
+
     /** Names of the variables that i18next's `interpolation.defaultVariables` fills in at runtime (e.g. `['appName']`).
      *
      * {@link checkInterpolationParams} does not report them as not provided. A dotted placeholder

@@ -1981,6 +1981,37 @@ describe('Linter (core logic)', () => {
 
   // --- String concatenation in translations (issue #275) ---
 
+  describe('lint.ignoredFunctions (issue #382)', () => {
+    const lint = async (ignoredFunctions: string[] | undefined, lines: string[]) => {
+      vol.fromJSON({ '/src/App.tsx': lines.join('\n') })
+      const result = await runLinter({
+        ...mockConfig,
+        extract: { ...mockConfig.extract, functions: ['t', '*.t', 'mk', 'errors.*'], keySeparator: false, nsSeparator: false },
+        lint: ignoredFunctions ? { ignoredFunctions } : {},
+      })
+      return (result.files['/src/App.tsx'] ?? []).map(({ text, line, type }) => ({ text, line, type }))
+    }
+    const code = [
+      'const mk = (key: string) => key',                                                     // line 1
+      "throw new InternalError(mk('Invalid reference to data point {{id}}.'), { id })",        // line 2
+      "const e = errors.mark('Missing {{field}}.')",                                          // line 3
+      "t('Hello {{name}}')",                                                                  // line 4
+      "i18n.t('Bye {{name}}')",                                                               // line 5
+      "const s = mk('Total') + ' items'",                                                     // line 6
+    ]
+
+    it('does not check the calls of the functions it lists, by name or pattern, and still checks t', async () => {
+      const issues = await lint(['mk', 'errors.*'], code)
+      expect(issues.map(i => i.line)).toEqual([4, 5])
+      expect(issues.every(i => i.type === 'interpolation')).toBe(true)
+    })
+
+    it('checks every translation function without it', async () => {
+      const issues = await lint(undefined, code)
+      expect(issues.map(i => `${i.line}:${i.type}`).sort()).toEqual(['2:interpolation', '3:interpolation', '4:interpolation', '5:interpolation', '6:concatenation'])
+    })
+  })
+
   describe('string concatenation (issue #275)', () => {
     const concatConfig: I18nextToolkitConfig = {
       ...mockConfig,
