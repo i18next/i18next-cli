@@ -69,6 +69,17 @@ describe('extractor: types inferred from function returns and derived types (#29
       t(\`first.\${colors[0]}\`)
     `)).toEqual(['first.BLUE', 'inferred.BLUE', 'inferred.YELLOW', 'typed.BLUE', 'typed.YELLOW'])
   })
+
+  it('reads only the function\'s own returns, not those of an object method, getter or class in it', async () => {
+    expect(await keysOf(`
+      function kind () {
+        const o = { m () { return 'a' }, get g () { return 'c' } }
+        class C { m () { return 'd' } }
+        return 'b'
+      }
+      t(\`k.\${kind()}\`)
+    `)).toEqual(['k.b'])
+  })
 })
 
 describe('extractor: object types built with utility types (#330)', () => {

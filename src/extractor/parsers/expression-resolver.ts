@@ -1,7 +1,7 @@
 import type { Expression, ObjectExpression, TsType, TemplateLiteral, TsTemplateLiteralType } from '@swc/core'
 import type { ASTVisitorHooks } from '../../types.js'
 import { dirname, relative, resolve } from 'node:path'
-import { unwrapParens } from './ast-utils.js'
+import { returnExpressions, unwrapParens } from './ast-utils.js'
 
 // Whether `next` holds everything `prev` does: every value of a list, every
 // member of a map (recursively), or the same primitive.
@@ -1438,7 +1438,7 @@ export class ExpressionResolver {
     //     if (...) return OrganizationType.ROUTING;
     //     if (...) return OrganizationType.CONTRACTOR;
     //   }
-    const exprs = returnType ? [] : this.returnExpressions(fn)
+    const exprs = returnType ? [] : returnExpressions(fn)
     // The body is read inside the function, where its parameters hide the values
     // declared under their names (#316)
     const leaveParameters = this.enterParameters(fn)
@@ -1468,54 +1468,6 @@ export class ExpressionResolver {
     }
     store()
     if (this.recording && (returnType || refs.length > 0)) this.replays.push(this.inCurrentFile(store))
-  }
-
-  /**
-   * Collect a function's return expressions (the expression body of an arrow
-   * function, or the arguments of its ReturnStatements). Does NOT descend into
-   * nested function declarations (their returns belong to the inner function, not us).
-   *
-   * This is how we mirror TypeScript's implicit return-type inference for the
-   * purpose of extracting translation keys — we don't need exhaustiveness, just
-   * the set of string values any return statement could produce.
-   */
-  private returnExpressions (fn: any): any[] {
-    const body = fn?.body
-    if (!body) return []
-
-    const collected: any[] = []
-    const visit = (n: any): void => {
-      if (!n || typeof n !== 'object') return
-      // Don't descend into nested function bodies — their returns aren't ours.
-      if (
-        n !== body && (
-          n.type === 'FunctionDeclaration' ||
-          n.type === 'FunctionExpression' ||
-          n.type === 'ArrowFunctionExpression'
-        )
-      ) return
-
-      if (n.type === 'ReturnStatement' && n.argument) collected.push(n.argument)
-
-      for (const key of Object.keys(n)) {
-        const child = (n as any)[key]
-        if (Array.isArray(child)) {
-          for (const item of child) {
-            if (item && typeof item === 'object') visit(item)
-          }
-        } else if (child && typeof child === 'object' && typeof child.type === 'string') {
-          visit(child)
-        }
-      }
-    }
-
-    // Arrow functions with an expression body (no block) — `() => expr` —
-    // have their return expression directly as `body`. swc >=1.16 types function
-    // bodies as 'FunctionBody'; older versions used 'BlockStatement'.
-    if (body.type !== 'BlockStatement' && body.type !== 'FunctionBody') return [body]
-
-    visit(body)
-    return collected
   }
 
   /**
