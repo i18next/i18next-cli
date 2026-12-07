@@ -51,6 +51,15 @@ function reactWrapper (node: any): { fn: any, propsTypeIndex: number } | undefin
   return propsTypeIndex === undefined ? undefined : { fn: unwrapParens(node.arguments?.[0]?.expression), propsTypeIndex }
 }
 
+const FUNCTION_TYPES = new Set(['ArrowFunctionExpression', 'FunctionExpression', 'FunctionDeclaration'])
+const CLASS_TYPES = new Set(['ClassDeclaration', 'ClassExpression'])
+
+// The value of a JSX attribute: `ns="a"` → the string, `ns={['a', 'b']}` → the expression
+function jsxAttributeValue (element: any, name: string): any {
+  const attr = element.opening?.attributes?.find((a: any) => a.type === 'JSXAttribute' && a.name?.value === name)
+  return attr?.value?.type === 'JSXExpressionContainer' ? attr.value.expression : attr?.value
+}
+
 /**
  * AST visitor class that traverses JavaScript/TypeScript syntax trees to extract translation keys.
  *
@@ -96,6 +105,13 @@ export class ASTVisitors {
   private readonly componentPropsTypes = new WeakMap<any, any>()
   // `const col: ColumnDef<Animal> = { accessorFn: (row) => … }` → the function → its parameter types
   private readonly contextualParamTypes = new WeakMap<any, any[]>()
+  // The function `<Translation ns="a">{(t) => …}</Translation>` renders → `t` is bound to `a`;
+  // the component in `withTranslation('a')(Component)` → its `t` prop is bound to `a`.
+  // `ns` and `keyPrefix` are read when the function is walked, like `useTranslation`'s arguments.
+  private readonly passedTScopes = new WeakMap<any, { ns: any, keyPrefix: any, via: 't' | 'props' }>()
+  // The local names of react-i18next's `withTranslation` and `Translation` in the current file
+  private withTranslationNames = new Set<string>()
+  private translationNames = new Set<string>()
 
   /**
    * Creates a new AST visitor instance.
@@ -254,6 +270,7 @@ export class ASTVisitors {
     this.expressionResolver.resetFileSymbols()
     this.scopeManager.enterScope() // Create the root scope for the file
     this.jsxHandler.setReactI18nextImports(node.body ?? [])
+    this.collectWithTranslationComponents(node.body ?? [])
     this.walk(node)
     this.scopeManager.exitScope()  // Clean up the root scope
   }
@@ -293,6 +310,14 @@ export class ASTVisitors {
     ) {
       this.scopeManager.enterClassScope()
       isNewClassScope = true
+
+      // `withTranslation('ns')(class extends Component { … this.props.t('key') … })`
+      const passedT = this.passedTScope(node)
+      if (passedT) {
+        this.scopeManager.enterScope()
+        isNewScope = true
+        this.scopeManager.setVarInScope('this.props.t', passedT.scope)
+      }
 
       const classBody: any[] = Array.isArray(node.body) ? node.body : (node.body?.body ?? [])
       for (const member of classBody) {
@@ -349,6 +374,7 @@ export class ASTVisitors {
         // The props of `const C: React.FC<Props> = (props) => …` are typed by `Props`, the
         // `row` of `accessorFn: (row) => …` in a `ColumnDef<Animal>` by `Animal`
         const inheritedType = (p === params[0] ? this.componentPropsTypes.get(node) : undefined) ?? contextualTypes?.[params.indexOf(p)]
+        const passedT = p === params[0] ? this.passedTScope(node) : undefined
 
         // Destructured object param: `function f({ size }: IProps)`.
         // Bind each destructured local name to its interface member's values.
@@ -375,6 +401,8 @@ export class ASTVisitors {
             }
             // `({ t }: { t: TFunction<'ns'> })` → bind `t` to that namespace
             this.bindTFunctionParam(localName, this.getMemberTypeNode(patType, memberName), typeParamConstraints)
+            // `withTranslation('ns')(({ t }) => …)`
+            if (passedT?.via === 'props' && memberName === 't') this.scopeManager.setVarInScope(localName, passedT.scope)
           }
           // `({ size }: IProps)`, `({ Bar }: DeepObject)` → `Bar.status`, `({ Bar: { status } }: DeepObject)`
           const unbind = this.expressionResolver.bindPattern(pat, members)
@@ -426,6 +454,8 @@ export class ASTVisitors {
         }
 
         this.bindTFunctionParam(paramKey, typeAnn, typeParamConstraints)
+        // `<Translation ns="ns">{(t) => …}</Translation>` → `t`, `withTranslation('ns')((props) => …)` → `props.t`
+        if (passedT) this.scopeManager.setVarInScope(passedT.via === 't' ? paramKey : `${paramKey}.t`, passedT.scope)
         // `props: { t: TFunction<'ns'> }` → bind `props.t` so `props.t('key')` resolves
         for (const { name, typeNode } of this.getObjectTypeMembers(typeAnn)) {
           this.bindTFunctionParam(`${paramKey}.${name}`, typeNode, typeParamConstraints)
@@ -478,6 +508,7 @@ export class ASTVisitors {
         const init = unwrapParens(node.init)
         if (propsType && init) this.componentPropsTypes.set(reactWrapper(init)?.fn ?? init, propsType)
         this.bindContextualCallbacks(node.id?.typeAnnotation?.typeAnnotation, init)
+        this.bindDestructuredT(node.id, init)
         break
       }
       // `{ accessorFn: (row) => … } satisfies ColumnDef<Animal>`, `as` and `<ColumnDef<Animal>>{ … }`
@@ -528,6 +559,7 @@ export class ASTVisitors {
         )
         break
       case 'JSXElement':
+        this.bindTranslationRenderProp(node)
         this.jsxHandler.handleJSXElement(node, this.scopeManager.getVarFromScope.bind(this.scopeManager))
         break
     }
@@ -720,6 +752,116 @@ export class ASTVisitors {
     // LEAVE CLASS SCOPE for classes
     if (isNewClassScope) {
       this.scopeManager.exitClassScope()
+    }
+  }
+
+  /**
+   * `const { t } = props` / `const { t } = this.props` where `props.t` / `this.props.t` is bound:
+   * binds the destructured `t`, and only that, so other props are not taken for translation functions.
+   */
+  private bindDestructuredT (id: any, init: any): void {
+    if (id?.type !== 'ObjectPattern') return
+    const source = init?.type === 'Identifier'
+      ? init.value
+      : (init?.type === 'MemberExpression' && init.object?.type === 'ThisExpression' && init.property?.type === 'Identifier' ? `this.${init.property.value}` : undefined)
+    const scope = source ? this.scopeManager.getVarFromScope(`${source}.t`) : undefined
+    if (!scope) return
+    for (const prop of id.properties ?? []) {
+      if (prop.key?.type !== 'Identifier' || prop.key.value !== 't') continue
+      let local = prop.type === 'KeyValuePatternProperty' ? prop.value : prop.key
+      if (local?.type === 'AssignmentPattern') local = local.left
+      if (local?.type === 'Identifier') this.scopeManager.setVarInScope(local.value, scope)
+    }
+  }
+
+  /**
+   * Finds the components wrapped by react-i18next's `withTranslation(ns, { keyPrefix })`, also
+   * through `connect(…)(…)`, `compose(…)`, `memo` and `forwardRef`: an inline function or class,
+   * or one declared in the file. Their `t` prop is bound to that namespace and keyPrefix while they
+   * are walked; a component wrapped in another file is not.
+   */
+  private collectWithTranslationComponents (body: any[]): void {
+    this.withTranslationNames = new Set()
+    this.translationNames = new Set()
+    for (const item of body) {
+      if (item.type !== 'ImportDeclaration' || !/^(react|next)-i18next(\/|$)/.test(item.source.value)) continue
+      for (const specifier of item.specifiers) {
+        if (specifier.type !== 'ImportSpecifier') continue
+        const imported = specifier.imported?.value ?? specifier.local.value
+        if (imported === 'withTranslation') this.withTranslationNames.add(specifier.local.value)
+        if (imported === 'Translation') this.translationNames.add(specifier.local.value)
+      }
+    }
+    if (this.withTranslationNames.size === 0) return
+
+    // Top-level functions, classes and `const X = …` of the file, by name
+    const declared = new Map<string, any>()
+    for (const item of body) {
+      const decl = item.type === 'ExportDeclaration' ? item.declaration : item
+      if (decl?.type === 'FunctionDeclaration' || decl?.type === 'ClassDeclaration') declared.set(decl.identifier.value, decl)
+      if (decl?.type !== 'VariableDeclaration') continue
+      for (const d of decl.declarations) {
+        if (d.id?.type === 'Identifier' && d.init) declared.set(d.id.value, d.init)
+      }
+    }
+    // The component in `Comp`, `memo(Comp)`, `connect(…)(Comp)` or an inline function or class
+    const resolveComponent = (expr: any, depth = 0): any => {
+      expr = unwrapParens(expr)
+      if (!expr || depth > 8) return undefined
+      if (FUNCTION_TYPES.has(expr.type) || CLASS_TYPES.has(expr.type)) return expr
+      if (expr.type === 'Identifier') return resolveComponent(declared.get(expr.value), depth + 1)
+      if (expr.type !== 'CallExpression') return undefined
+      const wrapped = reactWrapper(expr)?.fn ?? (unwrapParens(expr.callee)?.type === 'CallExpression' ? expr.arguments[0]?.expression : undefined)
+      return resolveComponent(wrapped, depth + 1)
+    }
+    const isWithTranslation = (call: any): boolean =>
+      call?.type === 'CallExpression' && call.callee?.type === 'Identifier' && this.withTranslationNames.has(call.callee.value)
+
+    const find = (node: any): void => {
+      if (!node || typeof node !== 'object') return
+      if (Array.isArray(node)) {
+        for (const child of node) find(child)
+        return
+      }
+      if (node.type === 'CallExpression') {
+        // `withTranslation(ns, opts)(Comp)` or `compose(…, withTranslation(ns, opts), …)(Comp)`
+        const outer = unwrapParens(node.callee)
+        const hoc = isWithTranslation(outer)
+          ? outer
+          : (outer?.type === 'CallExpression' ? outer.arguments.map((a: any) => unwrapParens(a.expression)).find(isWithTranslation) : undefined)
+        const component = hoc ? resolveComponent(node.arguments[0]?.expression) : undefined
+        if (component) {
+          this.passedTScopes.set(component, { ns: hoc.arguments[0]?.expression, keyPrefix: hoc.arguments[1]?.expression, via: 'props' })
+        }
+      }
+      for (const key in node) {
+        if (key !== 'span') find(node[key])
+      }
+    }
+    find(body)
+  }
+
+  /**
+   * The scope of the `t` react-i18next passes to this function or class, if any.
+   */
+  private passedTScope (node: any): { scope: ScopeInfo, via: 't' | 'props' } | undefined {
+    const passed = this.passedTScopes.get(node)
+    const scope = passed && this.scopeManager.resolveTranslationScope(passed.ns, passed.keyPrefix)
+    return scope ? { scope, via: passed.via } : undefined
+  }
+
+  /**
+   * `<Translation ns="ns" keyPrefix="kp">{(t) => …}</Translation>`: binds the `t` of the render function.
+   */
+  private bindTranslationRenderProp (node: any): void {
+    const name = node.opening?.name
+    if (name?.type !== 'Identifier' || !this.translationNames.has(name.value)) return
+    const ns = jsxAttributeValue(node, 'ns')
+    const keyPrefix = jsxAttributeValue(node, 'keyPrefix')
+    const renderers = [jsxAttributeValue(node, 'children'), ...(node.children ?? []).map((c: any) => c.type === 'JSXExpressionContainer' ? c.expression : undefined)]
+    for (const renderer of renderers) {
+      const fn = unwrapParens(renderer)
+      if (FUNCTION_TYPES.has(fn?.type)) this.passedTScopes.set(fn, { ns, keyPrefix, via: 't' })
     }
   }
 
