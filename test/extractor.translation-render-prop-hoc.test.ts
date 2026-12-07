@@ -83,6 +83,19 @@ describe('extractor: namespace of react-i18next <Translation> and withTranslatio
       expect(translation).toEqual({ hint: 'Hint' })
       expect(orders).toBeUndefined()
     })
+
+    it('binds the render function without ns to the default namespace, as useTranslation() does', async () => {
+      const { translation, cart } = await extractFrom(`
+        import { Translation, useTranslation } from 'react-i18next'
+        export const A = () => <Translation>{(translate) => translate('plain', 'Plain')}</Translation>
+        export const Cart = () => {
+          const { t } = useTranslation('cart')
+          return <div>{t('checkout', 'Checkout')}<Translation>{(t) => t('inner', 'Inner')}</Translation></div>
+        }
+      `)
+      expect(translation).toEqual({ plain: 'Plain', inner: 'Inner' })
+      expect(cart).toEqual({ checkout: 'Checkout' })
+    })
   })
 
   describe('withTranslation', () => {
@@ -218,6 +231,14 @@ describe('extractor: namespace of react-i18next <Translation> and withTranslatio
       `)
       expect(translation).toEqual({ empty: 'No orders yet' })
       expect(orders).toBeUndefined()
+    })
+
+    it('binds a renamed t prop of withTranslation() without a namespace', async () => {
+      const { translation } = await extractFrom(`
+        import { withTranslation } from 'react-i18next'
+        export default withTranslation()(({ t: tr }) => <h2>{tr('empty', 'No orders yet')}</h2>)
+      `)
+      expect(translation).toEqual({ empty: 'No orders yet' })
     })
   })
 })

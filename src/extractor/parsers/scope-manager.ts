@@ -622,12 +622,15 @@ export class ScopeManager {
   /**
    * The scope of a `t` that react-i18next binds like `useTranslation(ns, { keyPrefix })` does:
    * the `t` prop of `withTranslation(ns, { keyPrefix })(Component)` and the `t` of
-   * `<Translation ns={ns} keyPrefix={keyPrefix}>{(t) => …}</Translation>`.
+   * `<Translation ns={ns} keyPrefix={keyPrefix}>{(t) => …}</Translation>`. Without `ns` and
+   * `keyPrefix` the `t` is still bound, to the default namespace, as with `useTranslation()`: a
+   * render function's `(translate) => …` is a translation function, and its `t` hides a `t` of
+   * the component around it.
    */
-  resolveTranslationScope (nsArg: Expression | undefined, kpArg: Expression | undefined): ScopeInfo | undefined {
+  resolveTranslationScope (nsArg: Expression | undefined, kpArg: Expression | undefined): ScopeInfo {
     const { defaultNs, namespaces, altNs } = this.resolveNsArg(nsArg)
     const keyPrefix = this.resolveKeyPrefixArg(kpArg)
-    return defaultNs !== undefined || keyPrefix !== undefined ? { defaultNs, namespaces, altNs, keyPrefix } : undefined
+    return { defaultNs, namespaces, altNs, keyPrefix }
   }
 
   /**
