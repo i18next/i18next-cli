@@ -1032,7 +1032,7 @@ export class Linter extends EventEmitter<LinterEventMap> {
  * const config = {
  *   extract: {
  *     input: ['src/**\/*.{ts,tsx}'],
- *     transComponents: ['Trans', 'Translation']
+ *     transComponents: ['Trans']
  *   }
  * }
  *
@@ -1150,7 +1150,7 @@ const isUrlOrPath = (text: string) => /^(https|http|\/\/|^\/)/.test(text)
  * const config = {
  *   extract: {
  *     input: ['src/**\/*.{ts,tsx}'],
- *     transComponents: ['Trans', 'Translation']
+ *     transComponents: ['Trans']
  *   }
  * }
  *

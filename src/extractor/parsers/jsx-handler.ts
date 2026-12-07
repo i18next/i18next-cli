@@ -24,6 +24,8 @@ export class JSXHandler {
   private icuMacroComponents = new Map<string, IcuMacroComponent>()
   /** the names IcuTrans is used under in the current file */
   private icuTransNames = new Set(ICU_TRANS_EXPORTS)
+  /** the names react-i18next's `<Translation>` render prop is used under in the current file: never a Trans */
+  private translationRenderPropNames = new Set<string>()
   /** the <Trans> elements in the case props of a macro <Plural> or <Select>, which belong to its message */
   private consumedByMacro = new WeakSet<object>()
 
@@ -49,8 +51,18 @@ export class JSXHandler {
   setReactI18nextImports (body: ModuleItem[]): void {
     this.icuMacroComponents = new Map()
     this.icuTransNames = new Set(ICU_TRANS_EXPORTS)
+    this.translationRenderPropNames = new Set()
     for (const item of body) {
       if (item.type !== 'ImportDeclaration') continue
+      // `<Translation>` renders a function; listing it in `transComponents` (as older examples did)
+      // read its function child as Trans children and wrote the key `<0></0>`
+      if (/^(react|next)-i18next(\/|$)/.test(item.source.value)) {
+        for (const specifier of item.specifiers) {
+          if (specifier.type === 'ImportSpecifier' && (specifier.imported?.value ?? specifier.local.value) === 'Translation') {
+            this.translationRenderPropNames.add(specifier.local.value)
+          }
+        }
+      }
       const isMacro = /^react-i18next\/icu\.macro(\.js)?$/.test(item.source.value)
       if (!isMacro && !/^react-i18next(\/|$)/.test(item.source.value)) continue
       for (const specifier of item.specifiers) {
@@ -177,6 +189,7 @@ export class JSXHandler {
       }
     }
     const isIcuTrans = !!elementName && this.icuTransNames.has(elementName)
+    if (elementName && this.translationRenderPropNames.has(elementName)) return
 
     if (elementName && (macroComponent || isIcuTrans || (this.config.extract.transComponents || ['Trans']).includes(elementName))) {
       // the macro writes {name} on purpose, so only plain <Trans> gets the {{name}} advice

@@ -84,6 +84,18 @@ describe('extractor: namespace of react-i18next <Translation> and withTranslatio
       expect(orders).toBeUndefined()
     })
 
+    it('does not read react-i18next\'s Translation as a Trans component, also when transComponents lists it', async () => {
+      vol.fromJSON({
+        '/src/App.tsx': `
+          import { Translation } from 'react-i18next'
+          export const Hint = () => <Translation ns="orders">{(t) => <p>{t('hint', 'Hint')}</p>}</Translation>
+        `,
+      })
+      const results = await extract({ ...config, extract: { ...config.extract, transComponents: ['Trans', 'Translation'] } })
+      const orders = results.find(r => pathEndsWith(r.path, '/locales/en/orders.json'))?.newTranslations
+      expect(orders).toEqual({ hint: 'Hint' })
+    })
+
     it('binds the render function without ns to the default namespace, as useTranslation() does', async () => {
       const { translation, cart } = await extractFrom(`
         import { Translation, useTranslation } from 'react-i18next'

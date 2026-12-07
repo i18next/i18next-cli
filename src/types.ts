@@ -19,7 +19,7 @@ export type AttributeRules = Record<string, string[]>
  *     input: ['src/**\/*.{ts,tsx}'],
  *     output: 'locales/{{language}}/{{namespace}}.json',
  *     functions: ['t', 'i18n.t'],
- *     transComponents: ['Trans', 'Translation']
+ *     transComponents: ['Trans']
  *   },
  *   types: {
  *     input: ['locales/en/*.json'],
