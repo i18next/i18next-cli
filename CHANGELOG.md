@@ -21,6 +21,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(extract): react-i18next's `<Translation>` listed in `transComponents`, as the JSDoc examples of the config
   suggested, no longer writes the key `<0></0>`: it is always read as the render prop, and the examples list only
   `Trans`
+- fix(extract): members an interface inherits through `extends` are read, with the type arguments of the base:
+  `row.original.type` resolves for a `row: Row<Animal>` with `interface Row<TData> extends CoreRow<TData>`, so more keys
+  are extracted than before. material-react-table's `` Cell: ({ row }) => t(`animal.${row.original.type}`) `` in an
+  `MRT_ColumnDef<Animal>` extracts its keys with `node_modules/material-react-table/dist/index.d.ts` and
+  `node_modules/@tanstack/table-core/build/lib/**/*.d.ts` in `extract.input`. Inherited members are read for the type
+  and one level down (`row.original`, `props.row.original`), not two (`cell.row.original`), and not for a callback or a
+  `t: TFunction<'ns'>` declared in a base ([#380](https://github.com/i18next/i18next-cli/issues/380))
 
 ## 1.97.0
 
