@@ -75,6 +75,22 @@ describe('extractor: file order and extraction-site prescreen', () => {
     expect(visit).toHaveBeenCalledTimes(Object.keys(files).length - 2)
   })
 
+  it('walks a file for its react-i18next import, not for the word Translation (#378)', async () => {
+    const files = {
+      '/src/status.ts': '// Translation status\nexport type Translation = { id: string }',
+      '/src/render.tsx': "import { Translation } from 'react-i18next'\nexport const A = () => <Translation>{(tr) => tr('render.key')}</Translation>",
+      '/src/hoc.tsx': "import { withTranslation as wt } from 'next-i18next'\nexport default wt('ns')(({ t: tr }) => tr('hoc.key'))",
+    }
+    vol.fromJSON(files)
+    vi.mocked(glob).mockResolvedValue(Object.keys(files))
+    const visit = vi.spyOn(ASTVisitors.prototype, 'visit')
+
+    const { allKeys } = await findKeys(config())
+
+    expect([...allKeys.values()].map(k => k.key).sort()).toEqual(['hoc.key', 'render.key'])
+    expect(visit).toHaveBeenCalledTimes(2)
+  })
+
   it('resolves declarations that refer to files scanned after them', async () => {
     // api/* sorts before shared/* and types/*, and holds no token, so it is
     // only ever pre-scanned, before the declarations it refers to exist
