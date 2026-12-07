@@ -38,6 +38,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(extract): the values a function without a return type returns leave out the returns of an object method, getter,
   setter or class in its body: `` function kind () { const o = { m () { return 'a' } }; return 'b' } `` with
   `` t(`k.${kind()}`) `` extracted `k.a` as well as `k.b`
+- feat(lint): `lint.ignoredFunctions` lists functions of `extract.functions` whose calls are extracted but not linted,
+  with the same names and patterns (`'mk'`, `'errors.*'`): a marker such as `mk('Invalid reference {{id}}.')` that only
+  marks a key and gets its values later, from `t(error.message, error.params)`, no longer fails
+  `checkInterpolationParams`. The concatenation checks skip these calls too
+  ([#382](https://github.com/i18next/i18next-cli/issues/382))
 
 ## 1.97.0
 
