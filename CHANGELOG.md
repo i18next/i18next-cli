@@ -5,6 +5,23 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- feat(extract): keys used through the `t` that react-i18next's `withTranslation(ns, { keyPrefix })` and
+  `<Translation ns keyPrefix>` pass on get that namespace and keyPrefix, as with `useTranslation`: `this.props.t`, `t`
+  from `this.props` or `props`, `({ t })` and `props.t` of a component wrapped in the same file (also inline, through
+  `memo`, `forwardRef`, `connect` and `compose`), and the first parameter of the render function, whatever its name.
+  Both count when imported from `react-i18next` or `next-i18next`; without `ns` the `t` is bound to the default
+  namespace, as with `useTranslation()`. These keys move from the `defaultNS` file to their namespace on the next
+  `extract`, so translations of them in the `defaultNS` file are dropped there with `removeUnusedKeys`; check with
+  `extract --dry-run` first. A component wrapped in another file, or a child that gets `t` as a prop, still needs
+  `t('ns:key')` or a `TFunction<'ns'>` type. Also `const { t } = props` with `props: { t: TFunction<'ns'> }`, renamed
+  too, now uses that namespace. Thanks @adityasinghnx ([#378](https://github.com/i18next/i18next-cli/issues/378),
+  [#379](https://github.com/i18next/i18next-cli/pull/379))
+- fix(extract): react-i18next's `<Translation>` listed in `transComponents`, as the JSDoc examples of the config
+  suggested, no longer writes the key `<0></0>`: it is always read as the render prop, and the examples list only
+  `Trans`
+
 ## 1.97.0
 
 - docs(localize): step 7 of the agent prompt (`--print-agent-prompt`, Locize only) also keeps the API key out of the
