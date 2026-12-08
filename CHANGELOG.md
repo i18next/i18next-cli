@@ -43,6 +43,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   marks a key and gets its values later, from `t(error.message, error.params)`, no longer fails
   `checkInterpolationParams`. The concatenation checks skip these calls too
   ([#382](https://github.com/i18next/i18next-cli/issues/382))
+- fix(deps): `i18next` and `react-i18next` are caret ranges again (`^27.0.1`, `^18.0.0`) instead of the exact
+  `27.2.2` and `18.0.3` that 1.91.1 pinned by mistake, so a project on another 27.x or 18.x keeps a single copy of
+  each instead of a second `i18next` under `node_modules/i18next-cli`. The cli loads only react-i18next, whose
+  `nodesToString` is the same in all of 18.x, so extracted keys do not change
+  ([#383](https://github.com/i18next/i18next-cli/issues/383))
 
 ## 1.97.0
 
