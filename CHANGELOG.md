@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 1.98.0
 
 - feat(extract): keys used through the `t` that react-i18next's `withTranslation(ns, { keyPrefix })` and
   `<Translation ns keyPrefix>` pass on get that namespace and keyPrefix, as with `useTranslation`: `this.props.t`, `t`
