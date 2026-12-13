@@ -5,7 +5,8 @@ import { createTypeScriptImportResolver } from 'eslint-import-resolver-typescrip
 
 export default [
   // since neostandard 0.14 its `ignores` only applies to its own layers, not to the import-plugin block below
-  globalIgnores(['dist/**/*', 'types/**/*', 'docs/**/*']),
+  // .github/modernize/ is written by a local editor agent tool (and ignored by git through its own .gitignore)
+  globalIgnores(['dist/**/*', 'types/**/*', 'docs/**/*', '.github/modernize/**/*']),
 
   // — your neostandard base —
   ...neostandard({
