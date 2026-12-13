@@ -22,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`src/paraglide/`, `src/lib/paraglide/`) still does.
 - fix(localize): for a next-i18next app, the tip on CDN delivery at the end links the Locize docs for next-i18next
   (https://www.locize.com/docs/integration/i18next#with-next-i18next) instead of a section of the next-i18next README
-  that is now a table of links
+  that is gone
 
 ## 1.98.0
 
