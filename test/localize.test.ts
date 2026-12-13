@@ -386,6 +386,13 @@ describe('runLocalize', () => {
     expect(runLocizeDownload).toHaveBeenCalledTimes(1)
   })
 
+  it('points a next-i18next app to the Locize docs for its CDN setup', async () => {
+    vi.mocked(detectStack).mockResolvedValue({ ...reactStack, framework: 'next', hasAppRouter: true, usesNextI18next: true })
+    await runLocalize({ ci: true, yes: true })
+    const lines = vi.mocked(console.log).mock.calls.map((args) => String(args[0]))
+    expect(lines).toContain('Docs: https://www.locize.com/docs/integration/i18next#with-next-i18next')
+  })
+
   it('prints the agent prompt and exits before any config load', async () => {
     const logSpy = vi.mocked(console.log)
     await runLocalize({ printAgentPrompt: true })

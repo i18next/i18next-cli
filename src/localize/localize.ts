@@ -179,7 +179,7 @@ function printEpilogue (config: I18nextToolkitConfig, nextApp = false): void {
     },
   })
 `))
-    console.log('Docs: https://github.com/i18next/next-i18next#i18next-locize-backend')
+    console.log('Docs: https://www.locize.com/docs/integration/i18next#with-next-i18next')
     console.log('Your current setup (local translation files) keeps working either way; run `i18next-cli locize-download` in CI to refresh the files.')
     return
   }
