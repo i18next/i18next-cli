@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- chore(deps): minimatch 11.0.13, which fixes [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w):
+  in minimatch 11.0.6 to 11.0.9 an options object with a `__proto__` key could change the cached matcher that later
+  calls with the same pattern get. i18next-cli only passes `{ dot: true }` or no options, so it was not affected, but
+  `npm audit` and Dependabot reported it. Thanks @scottgigante-hubflow
+  ([#384](https://github.com/i18next/i18next-cli/pull/384))
+
 ## 1.98.0
 
 - feat(extract): keys used through the `t` that react-i18next's `withTranslation(ns, { keyPrefix })` and
