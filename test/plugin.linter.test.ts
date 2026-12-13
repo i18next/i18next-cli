@@ -239,7 +239,7 @@ describe('plugin system: linter', () => {
     expect(result.files['/src/App.tsx'][0].text).toBe('Still lint this text')
   })
 
-  it('exports Linter from the package root, reporting progress through .on as the README shows', async () => {
+  it('exports Linter from the package root, reporting progress through .on as www.i18next.com/cli/reference/programmatic-usage shows', async () => {
     const { Linter: ExportedLinter } = await import('../src/index')
     vol.fromJSON({ '/src/App.tsx': '<p>Text</p>' })
     const messages: string[] = []
