@@ -20,6 +20,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   app as usual instead of skipping that step (or, without i18next, ending) with the Paraglide notice. The
   `@inlang/paraglide-js` dependency, any other `project.inlang/`, or one next to Paraglide's compiled output
   (`src/paraglide/`, `src/lib/paraglide/`) still does.
+- fix(localize): for a next-i18next app, the tip on CDN delivery at the end links the Locize docs for next-i18next
+  (https://www.locize.com/docs/integration/i18next#with-next-i18next) instead of a section of the next-i18next README
+  that is now a table of links
 
 ## 1.98.0
 
