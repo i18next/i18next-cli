@@ -25,7 +25,7 @@ const program = new Command()
 
 program
   .name('i18next-cli')
-  .description('A unified, high-performance i18next CLI.')
+  .description('i18next-cli is what your agent calls and your CI checks: it finds the keys in your code, writes them into the translation files and reports what is missing.')
   .version('__packageVersion__') // This string is replaced with the actual version at build time by rollup
   .addHelpText('after', '\nUsing an AI coding agent? Install the i18next-localization skill: npx skills add i18next/i18next-cli\n')
 
