@@ -1,4 +1,4 @@
-import { access } from 'node:fs/promises'
+import { access, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { I18nextToolkitConfig } from '../types.js'
 import { readProjectDeps } from '../utils/file-utils.js'
@@ -19,8 +19,28 @@ export interface DetectedStack {
   hasAppRouter: boolean
   /** A Next.js app that instrument writes next-i18next calls for: next-i18next installed, or no i18next at all */
   usesNextI18next: boolean
-  /** The app uses inlang Paraglide (`@inlang/paraglide-js` or a `project.inlang/` dir) */
+  /**
+   * The app uses inlang Paraglide: `@inlang/paraglide-js` is a dependency, a
+   * `project.inlang/` dir that does not load the inlang i18next plugin, or one
+   * that does next to Paraglide's compiled output (`src/paraglide/`, `src/lib/paraglide/`)
+   */
   hasParaglide: boolean
+}
+
+/**
+ * Whether a `project.inlang/` dir loads the inlang i18next plugin, as the one
+ * `init --inlang` writes: the i18next JSON files stay the source and inlang
+ * tools (Sherlock, Fink) only edit them, so it is no sign of Paraglide by
+ * itself. Unreadable settings count as no.
+ */
+async function inlangProjectReadsI18next (dir: string): Promise<boolean> {
+  try {
+    const settings = JSON.parse(await readFile(join(dir, 'settings.json'), 'utf-8'))
+    const modules: unknown = settings?.modules
+    return Array.isArray(modules) && modules.some(m => typeof m === 'string' && m.includes('plugin-i18next'))
+  } catch {
+    return false
+  }
 }
 
 async function pathExists (path: string): Promise<boolean> {
@@ -60,7 +80,15 @@ export async function detectStack (
   const hasAppRouter = framework === 'next' &&
     (await pathExists(join(cwd, 'app')) || await pathExists(join(cwd, 'src', 'app')))
 
-  const hasParaglide = has('@inlang/paraglide-js') || await pathExists(join(cwd, 'project.inlang'))
+  // Paraglide can also be compiled over the i18next files with `npx`, without
+  // the dependency: its output dir (the default and the SvelteKit one) tells.
+  const inlangDir = join(cwd, 'project.inlang')
+  const hasParaglide = has('@inlang/paraglide-js') ||
+    (await pathExists(inlangDir) && (
+      !await inlangProjectReadsI18next(inlangDir) ||
+      await pathExists(join(cwd, 'src', 'paraglide')) ||
+      await pathExists(join(cwd, 'src', 'lib', 'paraglide'))
+    ))
 
   return {
     framework,

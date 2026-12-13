@@ -12,6 +12,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   calls with the same pattern get. i18next-cli only passes `{ dot: true }` or no options, so it was not affected, but
   `npm audit` and Dependabot reported it. Thanks @scottgigante-hubflow
   ([#384](https://github.com/i18next/i18next-cli/pull/384))
+- docs(init): the inlang question, the `--inlang` help and the notice after the scaffold name Sherlock and Fink only,
+  no longer Paraglide. The scaffold itself is unchanged.
+- fix(localize): the inlang project that `init --inlang` writes no longer counts as Paraglide. A `project.inlang/`
+  whose settings load the inlang i18next plugin keeps the i18next files as the source, so `localize` instruments the
+  app as usual instead of skipping that step (or, without i18next, ending) with the Paraglide notice. The
+  `@inlang/paraglide-js` dependency, any other `project.inlang/`, or one next to Paraglide's compiled output
+  (`src/paraglide/`, `src/lib/paraglide/`) still does.
 
 ## 1.98.0
 

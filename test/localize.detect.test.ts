@@ -140,6 +140,52 @@ describe('detectStack', () => {
       const stack = await detectStack(noInitFile)
       expect(stack.hasParaglide).toBe(true)
     })
+
+    it('does not take the inlang project of `init --inlang` (i18next plugin) for Paraglide', async () => {
+      vol.fromJSON({
+        '/package.json': packageJson({ react: '^19.0.0', i18next: '^25.0.0' }),
+        '/project.inlang/settings.json': JSON.stringify({
+          baseLocale: 'en',
+          locales: ['en', 'de'],
+          modules: ['https://cdn.jsdelivr.net/npm/@inlang/plugin-i18next@6.2.1/dist/index.js'],
+          'plugin.inlang.i18next': { pathPattern: './locales/{locale}/translation.json' },
+        }),
+      })
+      const stack = await detectStack(noInitFile)
+      expect(stack.hasParaglide).toBe(false)
+    })
+
+    it('still detects Paraglide as a dependency next to an i18next-plugin inlang project', async () => {
+      vol.fromJSON({
+        '/package.json': packageJson({ react: '^19.0.0', '@inlang/paraglide-js': '^2.0.0' }),
+        '/project.inlang/settings.json': JSON.stringify({
+          modules: ['https://cdn.jsdelivr.net/npm/@inlang/plugin-i18next@6.2.1/dist/index.js'],
+        }),
+      })
+      const stack = await detectStack(noInitFile)
+      expect(stack.hasParaglide).toBe(true)
+    })
+
+    it.each(['src/paraglide', 'src/lib/paraglide'])('detects Paraglide compiled over an i18next-plugin inlang project into %s', async (outdir) => {
+      vol.fromJSON({
+        '/package.json': packageJson({ react: '^19.0.0', i18next: '^25.0.0' }),
+        '/project.inlang/settings.json': JSON.stringify({
+          modules: ['https://cdn.jsdelivr.net/npm/@inlang/plugin-i18next@6.2.1/dist/index.js'],
+        }),
+        [`/${outdir}/messages.js`]: 'export {}',
+      })
+      const stack = await detectStack(noInitFile)
+      expect(stack.hasParaglide).toBe(true)
+    })
+
+    it('takes a project.inlang with unreadable settings for Paraglide', async () => {
+      vol.fromJSON({
+        '/package.json': packageJson({ react: '^19.0.0' }),
+        '/project.inlang/settings.json': '{ not json',
+      })
+      const stack = await detectStack(noInitFile)
+      expect(stack.hasParaglide).toBe(true)
+    })
   })
 })
 

@@ -3,7 +3,7 @@ import { resolve, dirname } from 'node:path'
 import { parse, modify, applyEdits, type ParseError } from 'jsonc-parser'
 
 /**
- * The plugin that teaches inlang tools (Sherlock, Fink, Paraglide) to read and
+ * The plugin that teaches inlang tools (Sherlock, Fink) to read and
  * write i18next JSON resource files directly.
  *
  * Pinned to an exact version on purpose: 6.2.1 is the first release with
@@ -31,9 +31,8 @@ export interface InlangScaffoldOptions {
 /**
  * Scaffolds an inlang project (`project.inlang/settings.json`) next to the
  * i18next configuration so that inlang tooling (Sherlock VS Code extension,
- * Fink editor, Paraglide compiler) operates on the EXISTING i18next JSON
- * files. The i18next files remain the single source of truth — the scaffold
- * is just the adapter.
+ * Fink editor) operates on the EXISTING i18next JSON files. The i18next files
+ * remain the single source of truth — the scaffold is just the adapter.
  *
  * Behavior:
  * - Derives `plugin.inlang.i18next.pathPattern` from the `extract.output`
@@ -88,7 +87,6 @@ export async function scaffoldInlangProject (options: InlangScaffoldOptions): Pr
     console.log('   Your i18next JSON files stay the single source of truth — inlang tools read and write them directly.')
     console.log(`   • Sherlock (VS Code): install the recommended "${SHERLOCK_EXTENSION_ID}" extension`)
     console.log('   • Fink (web editor for translators): https://fink.inlang.com')
-    console.log('   • Paraglide (compiled i18n): npx @inlang/paraglide-js compile --project ./project.inlang')
   }
 
   await recommendSherlockExtension()

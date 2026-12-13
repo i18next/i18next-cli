@@ -211,7 +211,7 @@ export async function runInit (options: InitOptions = {}) {
     {
       type: 'confirm',
       name: 'inlang',
-      message: 'Also set up inlang tooling (Sherlock VS Code extension, Fink editor, Paraglide) on these translation files?',
+      message: 'Also set up inlang tooling (Sherlock VS Code extension, Fink editor) on these translation files?',
       default: false,
       // Skip the question when already requested via the --inlang flag.
       when: () => !options.inlang,
