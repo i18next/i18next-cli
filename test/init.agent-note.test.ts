@@ -94,7 +94,7 @@ describe('init: non-interactive mode and the agent note', () => {
   })
 
   it('options answer their questions and only the remaining ones are prompted', async () => {
-    vi.mocked(prompt).mockResolvedValue({ fileType: 'TypeScript (i18next.config.ts)', input: 'src/**/*.tsx', output: 'locales/{{language}}.json', inlang: false, agentNote: false })
+    vi.mocked(prompt).mockResolvedValue({ fileType: 'TypeScript (i18next.config.ts)', input: 'src/**/*.tsx', output: 'locales/{{language}}.json', agentNote: false })
     await runInit({ locales: 'en,it', backend: 'other' })
     const asked = (vi.mocked(prompt).mock.calls[0][0] as unknown as any[]).map(q => q.name)
     expect(asked).not.toContain('locales')

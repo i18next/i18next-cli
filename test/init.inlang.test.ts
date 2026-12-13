@@ -54,9 +54,9 @@ describe('init --inlang (inlang project scaffold)', () => {
       '/public/locales/en/app.json': '{}',
       '/public/locales/de/common.json': '{}',
     })
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const settings = await readJson('project.inlang/settings.json')
     expect(settings).toStrictEqual({
@@ -73,8 +73,8 @@ describe('init --inlang (inlang project scaffold)', () => {
     })
   })
 
-  it('does not scaffold when the wizard question is declined (default)', async () => {
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: false })
+  it('does not scaffold without --inlang', async () => {
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
     await runInit()
 
@@ -82,24 +82,28 @@ describe('init --inlang (inlang project scaffold)', () => {
     expect(vol.existsSync(resolve('/', '.vscode/extensions.json'))).toBe(false)
   })
 
-  it('asks the wizard question by default and skips it when --inlang is passed', async () => {
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
+  it('never asks about inlang in the wizard; only --inlang scaffolds', async () => {
+    // A stray `inlang` answer (the question existed up to 1.98) no longer scaffolds.
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
 
     await runInit()
-    const withoutFlag: any = vi.mocked(prompt).mock.calls[0][0]
-    const question = (withoutFlag as any[]).find(q => q.name === 'inlang')
-    expect(question).toBeDefined()
-    expect(question.default).toBe(false)
-    expect(question.when()).toBe(true)
+    const withoutFlag = vi.mocked(prompt).mock.calls[0][0] as unknown as any[]
+    expect(withoutFlag.map(q => q.name)).not.toContain('inlang')
+    expect(vol.existsSync(resolve('/', 'project.inlang/settings.json'))).toBe(false)
 
     vi.mocked(prompt).mockClear()
     vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
     await runInit({ inlang: true })
-    const withFlag: any = vi.mocked(prompt).mock.calls[0][0]
-    const skippedQuestion = (withFlag as any[]).find(q => q.name === 'inlang')
-    expect(skippedQuestion.when()).toBe(false)
-    // The flag scaffolds even though the wizard answer is absent.
+    const withFlag = vi.mocked(prompt).mock.calls[0][0] as unknown as any[]
+    expect(withFlag.map(q => q.name)).not.toContain('inlang')
+    expect(vol.existsSync(resolve('/', 'project.inlang/settings.json'))).toBe(true)
+  })
+
+  it('scaffolds with --yes --inlang without prompting', async () => {
+    await runInit({ yes: true, inlang: true })
+
+    expect(prompt).not.toHaveBeenCalled()
     expect(vol.existsSync(resolve('/', 'project.inlang/settings.json'))).toBe(true)
   })
 
@@ -107,10 +111,9 @@ describe('init --inlang (inlang project scaffold)', () => {
     vi.mocked(prompt).mockResolvedValue({
       ...baseAnswers,
       output: 'locales/{{language}}.json',
-      inlang: true,
     })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const settings = await readJson('project.inlang/settings.json')
     expect(settings['plugin.inlang.i18next'].pathPattern).toBe('./locales/{locale}.json')
@@ -124,10 +127,9 @@ describe('init --inlang (inlang project scaffold)', () => {
     vi.mocked(prompt).mockResolvedValue({
       ...baseAnswers,
       output: 'public\\locales\\{{language}}\\{{namespace}}.json',
-      inlang: true,
     })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const settings = await readJson('project.inlang/settings.json')
     expect(settings['plugin.inlang.i18next'].pathPattern).toStrictEqual({
@@ -141,10 +143,9 @@ describe('init --inlang (inlang project scaffold)', () => {
     vi.mocked(prompt).mockResolvedValue({
       ...baseAnswers,
       output: 'locales/{{lng}}/{{namespace}}.json',
-      inlang: true,
     })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const settings = await readJson('project.inlang/settings.json')
     expect(settings['plugin.inlang.i18next'].pathPattern).toStrictEqual({
@@ -153,9 +154,9 @@ describe('init --inlang (inlang project scaffold)', () => {
   })
 
   it('falls back to the "translation" namespace when no resource files exist yet', async () => {
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const settings = await readJson('project.inlang/settings.json')
     expect(settings['plugin.inlang.i18next'].pathPattern).toStrictEqual({
@@ -166,9 +167,9 @@ describe('init --inlang (inlang project scaffold)', () => {
   it('never overwrites an existing project.inlang/settings.json', async () => {
     const existing = '{\n  "custom": true\n}\n'
     vol.fromJSON({ '/project.inlang/settings.json': existing })
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const content = await vol.promises.readFile(resolve('/', 'project.inlang/settings.json'), 'utf-8')
     expect(content).toBe(existing)
@@ -178,9 +179,9 @@ describe('init --inlang (inlang project scaffold)', () => {
   })
 
   it('creates .vscode/extensions.json with the Sherlock recommendation', async () => {
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const extensions = await readJson('.vscode/extensions.json')
     expect(extensions).toStrictEqual({ recommendations: [SHERLOCK] })
@@ -190,9 +191,9 @@ describe('init --inlang (inlang project scaffold)', () => {
     vol.fromJSON({
       '/.vscode/extensions.json': '{\n  // team picks\n  "recommendations": [\n    "dbaeumer.vscode-eslint"\n  ]\n}\n',
     })
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const content = await vol.promises.readFile(resolve('/', '.vscode/extensions.json'), 'utf-8') as string
     expect(content).toContain('// team picks')
@@ -204,9 +205,9 @@ describe('init --inlang (inlang project scaffold)', () => {
     vol.fromJSON({
       '/.vscode/extensions.json': '{\n  "unwantedRecommendations": []\n}\n',
     })
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const content = await vol.promises.readFile(resolve('/', '.vscode/extensions.json'), 'utf-8') as string
     expect(content).toContain('unwantedRecommendations')
@@ -216,9 +217,9 @@ describe('init --inlang (inlang project scaffold)', () => {
   it('does not duplicate an already-present Sherlock recommendation', async () => {
     const existing = `{\n  "recommendations": [\n    "${SHERLOCK}"\n  ]\n}\n`
     vol.fromJSON({ '/.vscode/extensions.json': existing })
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const content = await vol.promises.readFile(resolve('/', '.vscode/extensions.json'), 'utf-8')
     expect(content).toBe(existing)
@@ -227,9 +228,9 @@ describe('init --inlang (inlang project scaffold)', () => {
   it('leaves an unparseable extensions.json untouched and still completes', async () => {
     const broken = '{ this is not json'
     vol.fromJSON({ '/.vscode/extensions.json': broken })
-    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers, inlang: true })
+    vi.mocked(prompt).mockResolvedValue({ ...baseAnswers })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     const content = await vol.promises.readFile(resolve('/', '.vscode/extensions.json'), 'utf-8')
     expect(content).toBe(broken)
@@ -240,10 +241,9 @@ describe('init --inlang (inlang project scaffold)', () => {
     vi.mocked(prompt).mockResolvedValue({
       ...baseAnswers,
       output: 'locales/{{language}}/{{namespace}}.yaml',
-      inlang: true,
     })
 
-    await runInit()
+    await runInit({ inlang: true })
 
     expect(vol.existsSync(resolve('/', 'project.inlang/settings.json'))).toBe(false)
   })

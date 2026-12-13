@@ -101,7 +101,7 @@ async function writeNote (input: AgentNoteInput) {
 export interface InitOptions {
   /** Skip the browser launch when Locize is selected; print the signup URL instead. */
   ci?: boolean
-  /** Also scaffold an inlang project; skips the corresponding question. */
+  /** Also scaffold an inlang project (`project.inlang/settings.json`). */
   inlang?: boolean
   /** Non-interactive: take the detected defaults for every answer not given as an option; never prompts. */
   yes?: boolean
@@ -207,14 +207,6 @@ export async function runInit (options: InitOptions = {}) {
         { name: 'Other / skip', value: 'other' },
       ],
       default: 'local',
-    },
-    {
-      type: 'confirm',
-      name: 'inlang',
-      message: 'Also set up inlang tooling (Sherlock VS Code extension, Fink editor) on these translation files?',
-      default: false,
-      // Skip the question when already requested via the --inlang flag.
-      when: () => !options.inlang,
     },
     {
       type: 'confirm',
@@ -357,7 +349,7 @@ module.exports = ${toJs(configObject)}`
 
   console.log(`✅ Configuration file created at: ${outputPath}`)
 
-  if (options.inlang || answers.inlang) {
+  if (options.inlang) {
     await scaffoldInlangProject({
       locales: answers.locales,
       primaryLanguage: answers.locales[0],
