@@ -28,6 +28,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@formatjs/icu-messageformat-parser` and the `@inquirer` prompts to exact versions by mistake, so `npm audit fix`
   and Dependabot could not raise them in a project that uses the cli: a fix such as minimatch 11.0.10 had to wait for
   a cli release. Thanks @asvanberg ([#384](https://github.com/i18next/i18next-cli/pull/384#issuecomment-7802513253))
+- fix(extract): a `<Trans>` whose `i18nKey` is an expression (`i18nKey={getKey(foo)}`, a ternary, a template
+  literal) and that has no children or `defaults` gets `extract.defaultValue` in the primary language, as a literal
+  `i18nKey` does, its plural and context keys too: `''` stays empty instead of the key, a function is called for each
+  key, and `extract --sync-primary` no longer writes a string `defaultValue` over existing translations of such keys
+  ([#386](https://github.com/i18next/i18next-cli/issues/386))
 
 ## 1.98.0
 
