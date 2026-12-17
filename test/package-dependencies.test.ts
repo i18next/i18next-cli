@@ -10,4 +10,13 @@ describe('package.json', () => {
     expect(pkg.dependencies.i18next).toMatch(/^\^\d/)
     expect(pkg.dependencies['react-i18next']).toMatch(/^\^\d/)
   })
+
+  // An exact version of any runtime dependency keeps `npm audit fix` and Dependabot from raising it in a project
+  // that uses the cli: a fix such as minimatch 11.0.10 (#384) reached it only with our next release.
+  it('declares every runtime dependency as a range, not an exact version', () => {
+    const exact = Object.entries(pkg.dependencies as Record<string, string>)
+      .filter(([, range]) => /^\d/.test(range))
+      .map(([name, range]) => `${name}@${range}`)
+    expect(exact).toEqual([])
+  })
 })
