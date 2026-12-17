@@ -33,6 +33,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `i18nKey` does, its plural and context keys too: `''` stays empty instead of the key, a function is called for each
   key, and `extract --sync-primary` no longer writes a string `defaultValue` over existing translations of such keys
   ([#386](https://github.com/i18next/i18next-cli/issues/386))
+- fix(extract): `extract` no longer hangs at 100% CPU on a generic interface or type that reads itself again, as
+  `interface TableProps<T> extends BaseProps { variant?: LibTableProps['variant'] }` next to
+  `import type { TableProps as LibTableProps }` from a file or package it does not follow did since 1.98.0. A renamed
+  import (`import { X as Y }`) of a type, interface, enum or value the extractor cannot follow is no longer read as a
+  file's own declaration of `X` that wraps it, so keys built from such a wrapper's members no longer come out for `Y`;
+  check with `extract --dry-run` before running it with `removeUnusedKeys`
+  ([#387](https://github.com/i18next/i18next-cli/issues/387))
 
 ## 1.98.0
 
