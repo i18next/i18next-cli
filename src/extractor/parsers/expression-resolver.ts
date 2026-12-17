@@ -193,6 +193,15 @@ class ModuleTable<V> extends Map<string, V> {
     })
   }
 
+  // What the bare `name` holds, the declaration read last, unless that is the declaration of a module
+  // `passed` accepts: then the last declaration of another module
+  lastDeclared (name: string, passed: (module: string) => boolean): V | undefined {
+    const value = super.get(name)
+    const declarations = this.declarations(name)
+    if (!declarations.some(([module, v]) => v === value && passed(module))) return value
+    return declarations.filter(([module]) => !passed(module)).at(-1)?.[1]
+  }
+
   has (name: string): boolean {
     return this.scope.keysOf(name).some(key => super.has(key))
   }
@@ -334,7 +343,8 @@ export class ExpressionResolver {
   // Generic type aliases whose body is not an object literal, `type Ext<T> = T & { a: boolean }`,
   // read again with the arguments of each use (#377)
   private genericAliases: ModuleTable<{ params: any[], body: any }> = new ModuleTable(this)
-  // The aliases being instantiated, `module#name@memberDepth` (see instantiate)
+  // The generic aliases and object types being read with arguments, `module#name@memberDepth` (see
+  // instantiate and resolveTypeMembers)
   private instantiating: Set<string> = new Set()
 
   // Shared (cross-file) member maps of functions returning an object type,
@@ -466,6 +476,12 @@ export class ExpressionResolver {
     return undefined
   }
 
+  // Whether `module` imports `name` under another name: its own declaration of `name` then wraps the imported one
+  private wrapsImport (module: string, name: string): boolean {
+    for (const imported of this.fileImports.get(module)?.values() ?? []) if (imported.name === name) return true
+    return false
+  }
+
   // Record that the current file declares `name`, whether or not its value is captured
   public declare (name: string): void {
     if (this.currentModule) this.declaredKeys.add(`${this.currentModule}#${name}`)
@@ -483,7 +499,8 @@ export class ExpressionResolver {
     this.checkedAmbiguous.set(table, checked)
     if (checked.has(`${this.currentModule}#${declared}`)) return
     checked.add(`${this.currentModule}#${declared}`)
-    const found = table.declarations(declared)
+    // a file wrapping the imported `declared` under its own name is never the one meant (#387)
+    const found = table.declarations(declared).filter(([module]) => declared === name || !this.wrapsImport(module, declared))
     // AST nodes of identical declarations differ only by their position, unions only by their order
     const variants = new Set(found.map(([, value]) => JSON.stringify(value, (k, v) =>
       k === 'span' || k === 'ctxt' ? undefined : Array.isArray(v) && v.every(x => typeof x === 'string') ? [...v].sort() : v)))
@@ -905,7 +922,7 @@ export class ExpressionResolver {
    * again on the next `resetFileSymbols()`.
    */
   public applyImportAliases (): void {
-    const tables: Map<string, any>[] = [
+    const tables = [
       this.sharedTypeAliasTable,
       this.sharedEnumTable,
       this.sharedVariableTable,
@@ -917,11 +934,16 @@ export class ExpressionResolver {
       this.objectTypeParams,
       this.genericAliases,
       this.interfaceBases,
-    ]
+    ] as Array<ModuleTable<any>>
     for (const [local, declared] of this.sharedImportAliases) {
+      // `local` is read through this mirror where the extractor cannot follow the import (a package, a file it
+      // does not scan): never as a file's own `declared` that wraps the imported one, `import { TableProps as
+      // LibTableProps }` next to `interface TableProps<T>`, whatever name that file imports it under (#387)
+      const importing = (module: string) => this.wrapsImport(module, declared)
       for (const table of tables) {
+        const value = table.lastDeclared(declared, importing)
         // A replayed declaration may have grown since it was last mirrored
-        if (table.has(declared) && grows(table.get(declared), table.get(local))) table.set(local, table.get(declared))
+        if (value !== undefined && grows(value, table.get(local))) table.set(local, value)
       }
     }
   }
@@ -1222,10 +1244,22 @@ export class ExpressionResolver {
         const params = this.objectTypeParams.get(name)
         const bases = params ? this.interfaceBases.get(name) : undefined
         if (params && (args?.length || bases)) {
-          const raw = this.objectTypeMembersRaw.get(name) ?? []
           const module = this.objectTypeMembersRaw.declaringModule(name)
-          return this.withTypeParams(params, args, () => this.inModule(module, () =>
-            this.withInherited(name, bases, raw, this.collectObjectTypeMembers(raw))), module)
+          // Read again inside its own reading at the same member depth, `iconSize: Props<T>['size']` in
+          // `Props<T>`, the type gives the members it was captured with, below (#387). The arguments stay
+          // out of the key: `label?: Field<'short'>['value']` inside `Field<T>` gets the captured members
+          // too, as growing arguments (`N<N<T>>['k']`) would read on without end
+          const reading = `${module}#${name}@${this.memberDepth}`
+          if (!this.instantiating.has(reading)) {
+            const raw = this.objectTypeMembersRaw.get(name) ?? []
+            this.instantiating.add(reading)
+            try {
+              return this.withTypeParams(params, args, () => this.inModule(module, () =>
+                this.withInherited(name, bases, raw, this.collectObjectTypeMembers(raw))), module)
+            } finally {
+              this.instantiating.delete(reading)
+            }
+          }
         }
         // `Omit<Foo, 'type'>`, `Pick<Foo, 'status'>`, `Partial<Foo>` → Foo's members, without or only the named ones
         if (args?.length && ['Omit', 'Pick', 'Partial', 'Required', 'Readonly', 'NonNullable'].includes(name)) {
