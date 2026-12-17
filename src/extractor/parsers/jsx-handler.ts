@@ -295,7 +295,7 @@ export class JSXHandler {
             return {
               key,
               ns,
-              defaultValue: defaultValue || serializedChildren,
+              defaultValue: defaultValue === undefined ? key : defaultValue || serializedChildren,
               defaultValueSource,
               hasCount,
               isOrdinal,
@@ -348,7 +348,7 @@ export class JSXHandler {
             return {
               key,
               ns,
-              defaultValue: defaultValue || serializedChildren,
+              defaultValue: defaultValue === undefined ? key : defaultValue || serializedChildren,
               defaultValueSource,
               hasCount,
               isOrdinal,

@@ -1269,4 +1269,75 @@ describe('runExtractor: defaultValue option', () => {
       },
     })
   })
+  describe('Trans with an i18nKey expression (#386)', () => {
+    const appCode = `
+      import { Trans } from 'react-i18next';
+
+      function key(foo: boolean) {
+        return foo ? 'A.dynamicFoo' : 'A.dynamic';
+      }
+
+      export function App({ foo, n }: { foo: boolean, n: number }) {
+        return (
+          <>
+            <Trans i18nKey="A.literal" />
+            <Trans i18nKey={key(foo)} />
+            <Trans i18nKey={foo ? 'A.countA' : 'A.countB'} count={n} />
+          </>
+        );
+      }
+    `
+
+    const configWith = (defaultValue: I18nextToolkitConfig['extract']['defaultValue']): I18nextToolkitConfig => ({
+      locales: ['en', 'de'],
+      extract: {
+        input: [normalizePath(join(tempDir, 'src/**/*.tsx'))],
+        output: normalizePath(join(tempDir, 'locales/{{language}}/{{namespace}}.json')),
+        functions: ['t'],
+        transComponents: ['Trans'],
+        defaultNS: 'translation',
+        defaultValue,
+      },
+    })
+
+    const readEn = async () => JSON.parse(await fs.readFile(join(tempDir, 'locales', 'en', 'translation.json'), 'utf-8'))
+
+    it('writes an empty extract.defaultValue in the primary language, as for a literal i18nKey', async () => {
+      await fs.writeFile(join(tempDir, 'src', 'App.tsx'), appCode)
+
+      await runExtractor(configWith(''), { isDryRun: false })
+
+      expect(await readEn()).toEqual({
+        A: { literal: '', dynamic: '', dynamicFoo: '', countA_one: '', countA_other: '', countB_one: '', countB_other: '' },
+      })
+    })
+
+    it('calls a function extract.defaultValue for each resolved key', async () => {
+      await fs.writeFile(join(tempDir, 'src', 'App.tsx'), appCode)
+
+      await runExtractor(configWith((key, ns, lng) => `${lng}:${ns}:${key}`), { isDryRun: false })
+
+      const en = await readEn()
+      expect(en.A.literal).toBe('en:translation:A.literal')
+      expect(en.A.dynamic).toBe('en:translation:A.dynamic')
+      expect(en.A.dynamicFoo).toBe('en:translation:A.dynamicFoo')
+      expect(en.A.countA_other).toBe('en:translation:A.countA_other')
+    })
+
+    it('keeps existing primary values with --sync-primary instead of writing extract.defaultValue over them', async () => {
+      await fs.writeFile(join(tempDir, 'src', 'App.tsx'), appCode)
+      await fs.writeFile(
+        join(tempDir, 'locales', 'en', 'translation.json'),
+        JSON.stringify({ A: { literal: 'Literal text', dynamic: 'Dynamic text', dynamicFoo: '' } })
+      )
+
+      await runExtractor(configWith('TODO'), { isDryRun: false, syncPrimaryWithDefaults: true })
+
+      const en = await readEn()
+      expect(en.A.literal).toBe('Literal text')
+      expect(en.A.dynamic).toBe('Dynamic text')
+      expect(en.A.dynamicFoo).toBe('')
+      expect(en.A.countA_one).toBe('TODO')
+    })
+  })
 })

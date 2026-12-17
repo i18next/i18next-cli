@@ -303,7 +303,7 @@ export function extractFromTransComponent (node: JSXElement, config: I18nextTool
   const serialized = serializeJSXChildren(node.children, config)
 
   // Handle default value properly
-  let defaultValue: string
+  let defaultValue: string | undefined
 
   const defaultAttributeLiteral = defaultsAttr?.type === 'JSXAttribute' ? getStringLiteralFromAttribute(defaultsAttr) : undefined
   if (defaultAttributeLiteral !== undefined) {
@@ -374,6 +374,10 @@ export function extractFromTransComponent (node: JSXElement, config: I18nextTool
   } else if (!defaultsAttr && serialized.trim()) {
     // react-i18next serializes interpolation objects as {{name}}; ICU and MF2 values need {name} / {$name}
     defaultValue = toMessageFormatPlaceholders(serialized, config)
+  } else if (!defaultsAttr) {
+    // A key from an expression (`i18nKey={getKey()}`) without children: react-i18next renders the key,
+    // so each resolved key is its own default, as above (jsx-handler), and `extract.defaultValue` applies
+    defaultValue = undefined
   }
 
   // Determine if tOptions contained explicit defaultValue* properties
