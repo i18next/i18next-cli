@@ -23,6 +23,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(localize): for a next-i18next app, the tip on CDN delivery at the end links the Locize docs for next-i18next
   (https://www.locize.com/docs/integration/i18next#with-next-i18next) instead of a section of the next-i18next README
   that is gone
+- fix(deps): the other runtime dependencies are caret ranges again too, as `i18next` and `react-i18next` are since
+  #383. 1.91.1 pinned `@swc/core`, `commander`, `glob`, `minimatch`, `nano-spawn`,
+  `@formatjs/icu-messageformat-parser` and the `@inquirer` prompts to exact versions by mistake, so `npm audit fix`
+  and Dependabot could not raise them in a project that uses the cli: a fix such as minimatch 11.0.10 had to wait for
+  a cli release. Thanks @asvanberg ([#384](https://github.com/i18next/i18next-cli/pull/384#issuecomment-7802513253))
 
 ## 1.98.0
 
