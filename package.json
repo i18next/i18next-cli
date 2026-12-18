@@ -81,7 +81,7 @@
     "@swc/core": "^1.16.22",
     "chokidar": "^6.0.1",
     "commander": "^15.1.0",
-    "glob": "^14.0.6",
+    "glob": "^15.0.8",
     "html-parse-stringify": "^4.0.1",
     "i18next": "^27.0.1",
     "i18next-resources-for-ts": "^2.1.2",
