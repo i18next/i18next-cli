@@ -28,6 +28,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `@formatjs/icu-messageformat-parser` and the `@inquirer` prompts to exact versions by mistake, so `npm audit fix`
   and Dependabot could not raise them in a project that uses the cli: a fix such as minimatch 11.0.10 had to wait for
   a cli release. Thanks @asvanberg ([#384](https://github.com/i18next/i18next-cli/pull/384#issuecomment-7802513253))
+- chore(deps): `@inquirer/confirm` 8 and `@inquirer/input`, `@inquirer/password` and `@inquirer/select` 7 (the
+  prompts ask as before), `chokidar` 6 (`extract --watch`, `types --watch` and `lint --watch` check each change on disk
+  before they run, and watch recursively with the native watcher on macOS and Windows) and `glob` 15 (faster walks, no
+  `minipass` or `lru-cache` below it)
 - fix(extract): a `<Trans>` whose `i18nKey` is an expression (`i18nKey={getKey(foo)}`, a ternary, a template
   literal) and that has no children or `defaults` gets `extract.defaultValue` in the primary language, as a literal
   `i18nKey` does, its plural and context keys too: `''` stays empty instead of the key, a function is called for each
