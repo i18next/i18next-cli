@@ -79,7 +79,7 @@
     "@inquirer/password": "^7.0.1",
     "@inquirer/select": "^7.0.1",
     "@swc/core": "^1.16.22",
-    "chokidar": "^5.0.0",
+    "chokidar": "^6.0.1",
     "commander": "^15.1.0",
     "glob": "^14.0.6",
     "html-parse-stringify": "^4.0.1",
