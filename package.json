@@ -52,9 +52,9 @@
     "url": "https://github.com/i18next/i18next-cli/issues"
   },
   "devDependencies": {
-    "@rollup/plugin-replace": "^6.0.3",
-    "@rollup/plugin-terser": "^1.0.2",
-    "@rollup/plugin-typescript": "^12.3.1",
+    "@rollup/plugin-replace": "^6.1.0",
+    "@rollup/plugin-terser": "^1.1.0",
+    "@rollup/plugin-typescript": "^12.4.0",
     "@types/inquirer": "^9.0.10",
     "@types/node": "^26.6.6",
     "@types/react": "^19.3.0",
@@ -66,7 +66,7 @@
     "memfs": "4.80.1",
     "neostandard": "^0.14.1",
     "react": "^19.3.1",
-    "rollup": "4.68.7",
+    "rollup": "5.0.2",
     "typescript": "^6.0.3",
     "unplugin-swc": "^2.0.0",
     "vitest": "5.1.1"
