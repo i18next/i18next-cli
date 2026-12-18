@@ -275,6 +275,37 @@ describe('extractor: advanced t features', () => {
       })
     })
 
+    it("should take keyPrefix '' in t() options as no prefix, as i18next does (react-i18next#1955)", async () => {
+      const sampleCode = `
+        const { t } = useTranslation('translation', { keyPrefix: 'gridSetting' });
+        t('title');
+        t('close', { keyPrefix: '' });
+        t($ => $.cancel, { keyPrefix: \`\` });
+        // a value the extractor cannot read keeps the hook's prefix (undefined and null do at runtime too)
+        t('undef', { keyPrefix: undefined });
+        t('nul', { keyPrefix: null });
+        t('shorthand', { keyPrefix });
+        t('member', { keyPrefix: props.kp });
+      `
+      vol.fromJSON({ '/src/App.tsx': sampleCode })
+
+      const results = await extract(mockConfig)
+
+      const translationFile = results.find(r => pathEndsWith(r.path, '/locales/en/translation.json'))
+
+      expect(translationFile!.newTranslations).toEqual({
+        close: 'close',
+        cancel: 'cancel',
+        gridSetting: {
+          title: 'title',
+          undef: 'undef',
+          nul: 'nul',
+          shorthand: 'shorthand',
+          member: 'member',
+        },
+      })
+    })
+
     it('should handle namespace as simple string Identifier', async () => {
       const sampleCode = `
         const MY_NS = 'custom_namespace'

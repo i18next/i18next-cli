@@ -300,13 +300,22 @@ export class CallExpressionHandler {
       let finalKey = key
 
       let keyPrefix: string | undefined
+      let noKeyPrefix = false
       // Check for keyPrefix in call options before falling back to scope
       if (options) {
         const kpVal = getObjectPropValue(options, 'keyPrefix')
         if (typeof kpVal === 'string') keyPrefix = kpVal
+        // A literal `keyPrefix: ''` turns the scope's prefix off, as in i18next's getFixedT.
+        // getObjectPropValue also gives '' for a value it cannot read (a variable, `undefined`),
+        // which keeps the scope's prefix.
+        if (kpVal === '') {
+          const kpExpr = getObjectPropValueExpression(options, 'keyPrefix')
+          noKeyPrefix = kpExpr?.type === 'StringLiteral' ||
+            (kpExpr?.type === 'TemplateLiteral' && isSimpleTemplateLiteral(kpExpr))
+        }
       }
       // Fall back to scope keyPrefix if not overridden in options
-      keyPrefix ||= scopeInfo?.keyPrefix
+      if (!noKeyPrefix) keyPrefix ||= scopeInfo?.keyPrefix
 
       // Apply keyPrefix AFTER namespace extraction
       if (keyPrefix) {
