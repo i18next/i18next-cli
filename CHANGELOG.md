@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## 1.99.2
+
+- fix: a namespace can no longer lead an output path out of its folder. A namespace with `.` or `..` segments
+  (`t('../../other:key')`), a drive letter or nothing but slashes stops `extract`, `status`, `lint` and the other
+  commands with an error, where it used to read and write its file outside the output folder. A leading `/` or `\`
+  stays inside the folder also where the namespace starts the `output` path, and a `$` in a namespace is written as it
+  is. Subfolders such as `features/auth` work as before.
+
 ## 1.99.1
 
 - fix(extract): `keyPrefix: ''` in the options of `t()` means no prefix, as in i18next: `t('close', { keyPrefix: '' })`
