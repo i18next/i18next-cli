@@ -125,6 +125,21 @@ export async function writeFileAsync (filePath: string, data: string): Promise<v
 }
 
 /**
+ * The namespace as it goes into an output path. It comes from the scanned source code (`t('ns:key')`,
+ * `useTranslation('ns')`), so it must stay inside the folder the template puts it in: a leading `/` or `\` is
+ * dropped (after a folder it collapses anyway: `locales/en//widgets/form.json`), and an empty namespace, a segment
+ * of dots (`.`, `..`, also with trailing dots or spaces, which Windows trims) or a drive letter (`C:`) is refused.
+ * Subfolders stay allowed (`features/auth`).
+ */
+function namespaceForPath (namespace: string): string {
+  const relativeNamespace = namespace.replace(/^[\\/]+/, '')
+  if (relativeNamespace === '' || /^[a-zA-Z]:/.test(relativeNamespace) || relativeNamespace.split(/[\\/]/).some(segment => /^\.[. ]*$/.test(segment))) {
+    throw new Error(`Invalid namespace "${namespace}": a namespace cannot be empty or contain "." or ".." path segments or a drive letter, as its translation file would be read and written outside the output folder.`)
+  }
+  return relativeNamespace
+}
+
+/**
  * Resolve an output template (string or function) into an actual path string.
  *
  * - If `outputTemplate` is a function, call it with (language, namespace)
@@ -132,6 +147,7 @@ export async function writeFileAsync (filePath: string, data: string): Promise<v
  *    - {{language}} or {{lng}} -> language
  *    - {{namespace}} -> namespace (or removed if namespace is undefined)
  * - Normalizes duplicate slashes and returns a platform-correct path.
+ * - The namespace goes in through `namespaceForPath`, which throws for one that would leave its folder.
  */
 export function getOutputPath (
   outputTemplate: string | ((language: string, namespace?: string) => string) | undefined,
@@ -140,25 +156,29 @@ export function getOutputPath (
 ): string {
   if (!outputTemplate) {
     // Fallback to a sensible default
-    return normalize(`locales/${language}/${namespace ?? 'translation'}.json`)
+    return normalize(`locales/${language}/${namespace == null ? 'translation' : namespaceForPath(namespace)}.json`)
   }
 
   if (typeof outputTemplate === 'function') {
+    const pathNamespace = namespace == null ? namespace : namespaceForPath(namespace)
     try {
-      const result = String(outputTemplate(language, namespace))
+      const result = String(outputTemplate(language, pathNamespace))
       return normalize(result.replace(/\/\/+/g, '/'))
     } catch {
       // If user function throws, fallback to default path
-      return normalize(`locales/${language}/${namespace ?? 'translation'}.json`)
+      return normalize(`locales/${language}/${pathNamespace ?? 'translation'}.json`)
     }
   }
 
-  // It's a string template
+  // It's a string template; the replacements are functions, so a `$` in a value is not a replacement pattern
   let out = String(outputTemplate)
-  out = out.replace(/\{\{language\}\}|\{\{lng\}\}/g, language)
+  out = out.replace(/\{\{language\}\}|\{\{lng\}\}/g, () => language)
 
   if (namespace !== undefined && namespace !== null) {
-    out = out.replace(/\{\{namespace\}\}/g, namespace)
+    if (out.includes('{{namespace}}')) {
+      const pathNamespace = namespaceForPath(namespace)
+      out = out.replace(/\{\{namespace\}\}/g, () => pathNamespace)
+    }
   } else {
     // remove any occurrences of /{{namespace}} or {{namespace}} (keeping surrounding slashes tidy)
     out = out.replace(/\/?\{\{namespace\}\}/g, '')
