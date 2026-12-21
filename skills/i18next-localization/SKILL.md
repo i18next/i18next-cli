@@ -66,7 +66,10 @@ short note about the setup in `AGENTS.md` for future agent sessions. If `i18next
 and its framework binding (`i18next` + `react-i18next` for React, and the
 matching binding for other stacks) and add an i18n init file **before**
 instrumenting. Otherwise `instrument` wraps strings in `t()` calls against a
-package that isn't there, and the app breaks at runtime.
+package that isn't there, and the app breaks at runtime. For Next.js, install
+`next-i18next i18next react-i18next`; in the App Router, use `getT()` in Server
+Components, `useT()` in Client Components and `createProxy()` for the language
+routing (setup: https://www.i18next.com/next/app-router/setup).
 
 The flow also stops at locale files in the repo. **CDN delivery is a separate,
 optional step** the CLI prints at the end (`npm install i18next-locize-backend`,
