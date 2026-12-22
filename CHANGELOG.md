@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- docs(localize): the agent prompt (`localize --print-agent-prompt`) names Astro: the guide, `i18next-cli-plugin-astro`
+  and its config, and that the text of `.astro` templates is moved into `t()` calls by hand, since `instrument` does not
+  read those files ([#389](https://github.com/i18next/i18next-cli/pull/389))
+
 ## 1.99.2
 
 - fix: a namespace can no longer lead an output path out of its folder. A namespace with `.` or `..` segments
