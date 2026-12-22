@@ -37,6 +37,12 @@ describe('AGENT_PROMPT', () => {
     expect(AGENT_PROMPT).toContain('@inlang/paraglide-js')
   })
 
+  it('sends Astro to its own plugin, which does not instrument', () => {
+    expect(AGENT_PROMPT).toContain('i18next-cli-plugin-astro')
+    expect(AGENT_PROMPT).toContain('https://www.i18next.com/astro')
+    expect(AGENT_PROMPT).toMatch(/\.astro files; instrument does not/)
+  })
+
   it('explains the new-project defaults and credential handling', () => {
     expect(AGENT_PROMPT).toContain('LOCIZE_PROJECTID')
     expect(AGENT_PROMPT).toContain('LOCIZE_API_KEY')

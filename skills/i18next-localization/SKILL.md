@@ -83,7 +83,9 @@ for the package and the current guide per stack.
 
 Short version: **Vue** → `i18next-cli-vue`, **Svelte** → `i18next-cli-plugin-svelte`,
 both added to the `plugins` array in `i18next.config.ts`. Do not wrap strings in
-those files by hand.
+those files by hand. **Astro** → `i18next-cli-plugin-astro`, for `extract`,
+`status` and `lint` only: `instrument` does not read `.astro` files, so move the
+text of the templates into `t()` calls by hand.
 
 ## ICU or MF2 message syntax
 
