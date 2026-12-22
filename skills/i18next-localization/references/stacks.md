@@ -76,5 +76,6 @@ No verified guide exists for these; tell the user, and point them here rather th
   `status` sees no keys in the pages and reports 100%. With it, make the build
   script `i18next-cli status && astro build`, so a missing translation fails
   the build. The plugin does not instrument, so `localize` skips that step for
-  `.astro` files (see "Without a matching plugin" above). When the developer
-  chose Locize, `locize-cli download` fills the locale folder before each build.
+  `.astro` files: move the hardcoded text of the templates into `t()` calls by
+  hand; `npx i18next-cli lint` lists it. When the developer chose Locize,
+  `locize-cli download` fills the locale folder before each build.

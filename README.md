@@ -48,6 +48,12 @@ all commands.
      `i18next-cli-plugin-svelte`) and add it to the `plugins` array of
      i18next.config.ts, or write one via the plugin hooks
      (instrumentOnLoad/onLoad) instead of wrapping strings manually.
+   - If Astro (also with React or Vue islands): follow
+     https://www.i18next.com/astro. Install `i18next-cli-plugin-astro`, add
+     `astro()` to the `plugins` array of i18next.config.ts and `astro` to the
+     file extensions in `extract.input`. extract, status and lint then read
+     .astro files; instrument does not. In step 3, move the hardcoded text in
+     .astro templates into t() calls by hand; `npx i18next-cli lint` lists it.
    - If the app uses inlang Paraglide (`@inlang/paraglide-js`), STOP:
      instrumenting i18next calls would conflict; ask the user how to proceed.
 2. Ask, then configure: if no i18next.config.{ts,js} exists, ask the
