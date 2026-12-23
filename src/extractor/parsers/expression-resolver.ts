@@ -1867,8 +1867,9 @@ export class ExpressionResolver {
     // Support building translation keys for
     // `variable satisfies 'coaching' | 'therapy'`
     if (expression.type === 'TsSatisfiesExpression' || expression.type === 'TsAsExpression') {
-      const annotation = expression.typeAnnotation
-      return this.resolvePossibleStringValuesFromType(annotation, returnEmptyStrings)
+      const fromType = this.resolvePossibleStringValuesFromType(expression.typeAnnotation, returnEmptyStrings)
+      // `'key' as never`, `as any`, `as string`: the type names no values, the expression does
+      return fromType.length > 0 ? fromType : this.resolvePossibleStringValuesFromExpression(expression.expression, returnEmptyStrings)
     }
 
     // `expr as const` — delegate to the underlying expression (the type annotation is

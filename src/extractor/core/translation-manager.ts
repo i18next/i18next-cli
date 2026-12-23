@@ -447,6 +447,9 @@ function buildNewTranslationsForNs (
     return false
   }
 
+  // A count key without a plural suffix; its name may contain the separator (`row_count`).
+  const isBasePluralKey = (key: string): boolean => !pluralForms.includes(key.split(pluralSeparator).pop() as string)
+
   // Filter nsKeys to only include keys relevant to this language
   const filteredKeys = nsKeysWithNested.filter(({ key, hasCount, isOrdinal, explicitDefault }) => {
     // FIRST: Check if key matches preservePatterns and should be excluded
@@ -467,7 +470,7 @@ function buildNewTranslationsForNs (
 
     // If this is a base plural key (no plural suffix), keep it so that the
     // builder can expand it to the target locale's plural forms.
-    if (hasCount && keyParts.length === 1) {
+    if (isBasePluralKey(key)) {
       return true
     }
 
@@ -643,6 +646,10 @@ function buildNewTranslationsForNs (
     // Each extracted key with its last pluralSeparator segment dropped, built once (see above).
     const extractedSplitBases = new Set(filteredKeys.map(({ key }) =>
       key.split(pluralSeparator).slice(0, -1).join(pluralSeparator)))
+    // and the count keys that are written without a suffix
+    for (const { key, hasCount } of filteredKeys) {
+      if (hasCount && isBasePluralKey(key)) extractedSplitBases.add(key)
+    }
     for (const existingKey of existingKeys) {
       // Check if this is a _zero form that should be preserved
       const keyParts = existingKey.split(pluralSeparator)
@@ -681,14 +688,7 @@ function buildNewTranslationsForNs (
     // If this is a base plural key (hasCount true but not an already-expanded variant)
     // and we detected explicit expanded variants for this base, skip expanding the base.
     if (hasCount && !isExpandedPlural) {
-      const parts = String(key).split(pluralSeparator)
-      let base = key
-      if (parts.length >= 3 && parts[parts.length - 2] === 'ordinal') {
-        base = parts.slice(0, -2).join(pluralSeparator)
-      } else if (parts.length >= 2) {
-        base = parts.slice(0, -1).join(pluralSeparator)
-      }
-      if (expandedBases.has(base)) {
+      if (isBasePluralKey(key) && expandedBases.has(key)) {
         // Skip generating/expanding this base key because explicit expanded forms exist.
         continue
       }
@@ -700,9 +700,7 @@ function buildNewTranslationsForNs (
     // (so translators can add them manually if needed).
     // When disablePlurals is true, skip plural expansion entirely and fall through to normal key handling.
     if (hasCount && !isExpandedPlural && !config.extract.disablePlurals) {
-      const parts = String(key).split(pluralSeparator)
-      const isBaseKey = parts.length === 1
-      if (isBaseKey) {
+      if (isBasePluralKey(key)) {
         // If explicit expanded variants exist, do not expand the base.
         const base = key
         if (expandedBases.has(base)) {
@@ -761,6 +759,16 @@ function buildNewTranslationsForNs (
             if (cardinalCategories.length === 1 && cardinalCategories[0] === 'other' && !allLocalesCardinalCategories) {
               // Single-"other" language - don't expand, keep just the base key
               formsToGenerate = []
+              // the "other" form i18next looks up first: keep it, and it makes the base key unnecessary
+              const otherKey = `${key}${pluralSeparator}${isOrdinal ? `ordinal${pluralSeparator}` : ''}other`
+              const otherSeparator = separatorFor(otherKey)
+              const existingOther = getNestedValue(existingTranslations, otherKey, otherSeparator)
+              if (typeof existingOther === 'string') {
+                const syncDefault = syncPrimaryWithDefaults && defaultValue &&
+                  (trustDerivedDefaults || !isDerivedFromKey(key, defaultValue, explicitDefault))
+                setNestedValue(newTranslations, otherKey, syncDefault ? defaultValue : existingOther, otherSeparator)
+                if (getNestedValue(existingTranslations, key, separatorFor(key)) === undefined) continue
+              }
             } else {
               // Multi-form language - expand to its plural forms (or union of all locales' forms if allPluralForms is enabled)
               formsToGenerate = allLocalesCardinalCategories ?? cardinalCategories
