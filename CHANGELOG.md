@@ -10,6 +10,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - docs(localize): the agent prompt (`localize --print-agent-prompt`) names Astro: the guide, `i18next-cli-plugin-astro`
   and its config, and that the text of `.astro` templates is moved into `t()` calls by hand, since `instrument` does not
   read those files ([#389](https://github.com/i18next/i18next-cli/pull/389))
+- fix(extract): with a primary language that has one plural form (Chinese, Japanese, Korean), the `_other` and `_zero`
+  translations already in the file are kept. Since 1.17.2 they were removed and replaced by the base key, or the base key
+  was added next to them. A new key is still written as the base key. Count keys with the plural separator in their name
+  (`row_count`) are no longer dropped, nor are such keys in `$t(row_count, {"count": 1})` for any language, unless the
+  name ends in a plural form (`step_two`). With `count` and `context`, the context keys (`friend_male`) are written for
+  these languages too, with the key as text until you translate them ([#390](https://github.com/i18next/i18next-cli/issues/390))
+- fix(extract): ordinals (`ordinal: true`, `t('place_ordinal', …)`, `<Trans ordinal>`) get the ordinal forms of each
+  language, also when the primary language has only one. German and Spanish got `place_one` and `place_other` instead of
+  `place_ordinal_other`, Chinese got `place`, English next to them `place_one` and `place_other`, and an existing
+  `place_ordinal_other` was removed. The next `extract` moves the texts from the old forms to the new ones, or copies them if the
+  code also uses the key as a cardinal, and `status` accepts a text in its old form until then. Forms a language did not
+  have before (`place_ordinal_two` and `_few` in English) are new and need a translation
+- fix(extract): a key behind a type assertion that names no values (`'key' as never`, `as any`, `as string`,
+  `satisfies string`) is extracted, in `t()` and in `i18nKey` of `<Trans>`. It was skipped, and its translation removed as
+  unused ([react-i18next#1958](https://github.com/i18next/react-i18next/issues/1958))
 
 ## 1.99.2
 
