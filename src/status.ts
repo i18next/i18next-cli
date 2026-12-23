@@ -5,7 +5,7 @@ import { findKeys, runExtractor } from './extractor.js'
 import { getNestedValue, getNestedKeys } from './utils/nested-object.js'
 import type { I18nextToolkitConfig, ExtractedKey, TranslationResult } from './types.js'
 import { getOutputPath, globToRegex, ignoredNamespaceMatcher, loadTranslationFile } from './utils/file-utils.js'
-import { safePluralRules } from './utils/plural-rules.js'
+import { getOldOrdinalKeys, safePluralRules } from './utils/plural-rules.js'
 import { isContextVariantOfAcceptingKey } from './utils/context-variants.js'
 import { parseNestedReferences } from './utils/nesting.js'
 import { usesMessageFormat } from './utils/message-format.js'
@@ -603,6 +603,13 @@ async function generateStatusReport (config: I18nextToolkitConfig): Promise<Stat
         ? [...keysInNs, ...nestedRefKeys]
         : keysInNs
 
+      const usedCardinalBases = new Set<string>()
+      for (const { key, isExpandedPlural } of combinedKeysInNs) {
+        const parts = key.split(pluralSeparator)
+        if (parts[parts.length - 2] === 'ordinal') continue
+        usedCardinalBases.add(isExpandedPlural ? parts.slice(0, -1).join(pluralSeparator) : key)
+      }
+
       for (const { key: baseKey, hasCount, isOrdinal, isExpandedPlural } of combinedKeysInNs) {
         if (hasCount) {
           if (isExpandedPlural) {
@@ -621,7 +628,16 @@ async function generateStatusReport (config: I18nextToolkitConfig): Promise<Stat
             // Only count this key if it's a plural form used by this locale
             if (localePluralCategories.includes(category) && !processedKeys.has(baseKey)) {
               processedKeys.add(baseKey)
-              const state = resolveAndClassify(baseKey)
+              let state = resolveAndClassify(baseKey)
+              if (isOrdinalVariant && state === 'absent') {
+                // Older files hold ordinal texts where i18next falls back to; `extract` takes them
+                // over. Under the same condition here (see translation-manager).
+                const oldKeys = getOldOrdinalKeys(baseKey, pluralSeparator) ?? []
+                const base = oldKeys[oldKeys.length - 1]
+                if (getLocalePluralCategories(primaryLanguage, true).length === 1 || !usedCardinalBases.has(base)) {
+                  state = oldKeys.map(resolveAndClassify).find(oldState => oldState !== 'absent') ?? state
+                }
+              }
               const optionalCategories = getOptionalPluralCategories(locale, isOrdinalVariant)
               // An optional category (e.g. French `_many`) is a soft note whenever
               // it isn't translated — whether absent or an empty placeholder that

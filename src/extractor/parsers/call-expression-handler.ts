@@ -472,8 +472,11 @@ export class CallExpressionHandler {
           // emit base/context keys directly (avoid generating *_other). This
           // mirrors the special-case in handlePluralKeys but is placed here as a
           // defensive guard to ensure keys are always emitted.
+          // Not for ordinals: they get their own `key_ordinal_<form>` keys, so that a cardinal
+          // use of the same key stays apart.
+          const isOrdinal = isOrdinalByOption || isOrdinalByKey
           try {
-            const typeForCheck = isOrdinalByKey ? 'ordinal' : 'cardinal'
+            const typeForCheck = isOrdinal ? 'ordinal' : 'cardinal'
             // Prefer the configured primaryLanguage as the deciding signal for
             // "single-other" languages (ja/zh/ko). Fall back to union of locales.
             const primaryLang = this.config.extract?.primaryLanguage || (Array.isArray(this.config.locales) ? this.config.locales[0] : undefined) || 'en'
@@ -503,7 +506,7 @@ export class CallExpressionHandler {
               }
             }
 
-            if (isSingleOther) {
+            if (isSingleOther && !isOrdinal) {
               // Emit only base/context keys (no _other) and skip the heavy plural path.
               if (keysWithContext.length > 0) {
                 for (const k of keysWithContext) {
@@ -513,7 +516,7 @@ export class CallExpressionHandler {
                     defaultValue: k.defaultValue,
                     defaultValueSource: k.defaultValueSource,
                     hasCount: true,
-                    isOrdinal: isOrdinalByKey,
+                    isOrdinal: false,
                     contextBaseKey: k.contextBaseKey,
                     locations: locationEntry
                   })
@@ -525,7 +528,7 @@ export class CallExpressionHandler {
                   defaultValue: dv,
                   defaultValueSource,
                   hasCount: true,
-                  isOrdinal: isOrdinalByKey,
+                  isOrdinal: false,
                   locations: locationEntry
                 })
               }
@@ -540,7 +543,7 @@ export class CallExpressionHandler {
           // Pass explicitDefaultForBase so that when a call-site provided an explicit
           // base default (e.g. t('key', 'Default', { count })), plural variant keys
           // are treated as explicit and may be synced to that default.
-          this.handlePluralKeys(finalKey, ns, options, isOrdinalByOption || isOrdinalByKey, finalDefaultValue, explicitPluralForVariants, locationEntry, key)
+          this.handlePluralKeys(finalKey, ns, options, isOrdinal, finalDefaultValue, explicitPluralForVariants, locationEntry, key)
 
           continue // This key is fully handled
         }
@@ -984,7 +987,7 @@ export class CallExpressionHandler {
         primaryIsSingleOther = false
       }
 
-      if (primaryIsSingleOther || (pluralCategories.length === 1 && pluralCategories[0] === 'other')) {
+      if (!isOrdinal && (primaryIsSingleOther || (pluralCategories.length === 1 && pluralCategories[0] === 'other'))) {
         for (const { key: baseKey, context } of keysToGenerate) {
           const specificOther = this.getDefaultValueProp(options, `defaultValue${pluralSeparator}other`)
           // Final default resolution:

@@ -5,12 +5,15 @@ import { getNestedValue, setNestedValue, getOwn, hasOwn, getNestedKeys, deleteNe
 import { getNamespaceFromOutputPath, getOutputPath, globToRegex, ignoredNamespaceMatcher, loadTranslationFile } from '../../utils/file-utils.js'
 import { resolveDefaultValue, omitsMissingKeysFor } from '../../utils/default-value.js'
 import { ConsoleLogger } from '../../utils/logger.js'
-import { safePluralRules } from '../../utils/plural-rules.js'
+import { getOldOrdinalKeys, safePluralRules } from '../../utils/plural-rules.js'
 import { parseNestedReferences } from '../../utils/nesting.js'
 import { usesMessageFormat } from '../../utils/message-format.js'
 import { isContextVariantOfAcceptingKey } from '../../utils/context-variants.js'
 
 const pluralForms = ['zero', 'one', 'two', 'few', 'many', 'other']
+
+const isUsedAsCardinal = (base: string, usedKeys: Set<string>, pluralSeparator: string): boolean =>
+  usedKeys.has(base) || pluralForms.some(form => usedKeys.has(`${base}${pluralSeparator}${form}`))
 
 /**
  * Detects a nesting conflict for `key` against the object being built.
@@ -515,12 +518,13 @@ function buildNewTranslationsForNs (
   // we should avoid generating/expanding the base plural key for that base to prevent
   // double-generation / duplicate counting.
   const expandedBases = new Set<string>()
+  const expandedOrdinalBases = new Set<string>()
   for (const ek of filteredKeys) {
     if (ek.isExpandedPlural) {
       const parts = String(ek.key).split(pluralSeparator)
       // If ordinal form like "key_ordinal_one" -> base should strip "_ordinal_<cat>"
       if (parts.length >= 3 && parts[parts.length - 2] === 'ordinal') {
-        expandedBases.add(parts.slice(0, -2).join(pluralSeparator))
+        expandedOrdinalBases.add(parts.slice(0, -2).join(pluralSeparator))
       } else {
         // strip single trailing category
         expandedBases.add(parts.slice(0, -1).join(pluralSeparator))
@@ -683,12 +687,27 @@ function buildNewTranslationsForNs (
     }
   }
 
+  // Files written before ordinals got their own keys hold ordinal texts in the old forms. Take those
+  // over, unless the code uses that key itself (as a cardinal). With a primary language that has one
+  // ordinal form, no language had ordinal keys: there the new keys start with the text shown until
+  // now, also next to a cardinal.
+  const usedKeys = new Set(nsKeysWithNested.map(({ key }) => key))
+  const hadNoOrdinalKeys = primaryOrdinalCategoriesSet.size === 1
+  const takenOverKeys = new Set<string>()
+  const getOldOrdinalText = (translations: Record<string, any> | undefined, key: string): string | undefined => {
+    const oldKeys = getOldOrdinalKeys(key, pluralSeparator)
+    if (!translations || !oldKeys) return undefined
+    const base = oldKeys[oldKeys.length - 1]
+    if (!hadNoOrdinalKeys && isUsedAsCardinal(base, usedKeys, pluralSeparator)) return undefined
+    return oldKeys.map(oldKey => getNestedValue(translations, oldKey, separatorFor(oldKey))).find(value => typeof value === 'string')
+  }
+
   // 1. Build the object first, without any sorting.
   for (const { key, defaultValue, defaultValueSource, explicitDefault, hasCount, isExpandedPlural, isOrdinal } of filteredKeys) {
     // If this is a base plural key (hasCount true but not an already-expanded variant)
     // and we detected explicit expanded variants for this base, skip expanding the base.
     if (hasCount && !isExpandedPlural) {
-      if (isBasePluralKey(key) && expandedBases.has(key)) {
+      if (isBasePluralKey(key) && (isOrdinal ? expandedOrdinalBases : expandedBases).has(key)) {
         // Skip generating/expanding this base key because explicit expanded forms exist.
         continue
       }
@@ -703,7 +722,7 @@ function buildNewTranslationsForNs (
       if (isBasePluralKey(key)) {
         // If explicit expanded variants exist, do not expand the base.
         const base = key
-        if (expandedBases.has(base)) {
+        if ((isOrdinal ? expandedOrdinalBases : expandedBases).has(base)) {
           // Skip expansion when explicit variants were provided
         } else {
           // Determine which plural forms to generate
@@ -808,10 +827,14 @@ function buildNewTranslationsForNs (
 
     const separator = separatorFor(key)
 
-    const existingValue = getNestedValue(existingTranslations, key, separator)
+    let existingValue = getNestedValue(existingTranslations, key, separator)
+    if (existingValue === undefined && hasCount && isOrdinal) {
+      existingValue = getOldOrdinalText(existingTranslations, key)
+      if (existingValue !== undefined) takenOverKeys.add(key)
+    }
     const primaryExistingValue = locale === primaryLanguage
       ? existingValue
-      : getNestedValue(primaryExistingTranslations, key, separator)
+      : getNestedValue(primaryExistingTranslations, key, separator) ?? (hasCount && isOrdinal ? getOldOrdinalText(primaryExistingTranslations, key) : undefined)
     // When keySeparator === false we are working with flat keys (no nesting).
     // Avoid concatenating false into strings (``${key}${false}`` => "keyfalse") which breaks the startsWith check.
     // For flat keys there cannot be nested children, so treat them as leaves.
@@ -1027,7 +1050,7 @@ function buildNewTranslationsForNs (
     const omitSeparator = keySeparator ?? '.'
     const existingKeyPaths = new Set(getNestedKeys(existingTranslations, omitSeparator))
     for (const key of getNestedKeys(newTranslations, omitSeparator)) {
-      if (!existingKeyPaths.has(key)) {
+      if (!existingKeyPaths.has(key) && !takenOverKeys.has(key)) {
         deleteNestedValue(newTranslations, key, omitSeparator)
       }
     }
@@ -1198,10 +1221,16 @@ async function reattributeFallbackNsKeys (
   const primaryCardinalCategories = safePluralRules(primaryLanguage, { type: 'cardinal' }).resolvedOptions().pluralCategories
   const primaryOrdinalCategories = safePluralRules(primaryLanguage, { type: 'ordinal' }).resolvedOptions().pluralCategories
 
-  const hasTranslation = (catalog: Record<string, any>, extractedKey: ExtractedKey): boolean => {
+  const hasTranslation = (catalog: Record<string, any>, extractedKey: ExtractedKey, usedKeys: Set<string>): boolean => {
     const isTranslated = (value: unknown): boolean =>
       value !== undefined && value !== null && value !== ''
     if (isTranslated(getNestedValue(catalog, extractedKey.key, keySeparator))) return true
+    if (extractedKey.hasCount && extractedKey.isOrdinal && extractedKey.isExpandedPlural) {
+      // the old forms count under the same condition as in buildNewTranslationsForNs
+      const oldKeys = getOldOrdinalKeys(extractedKey.key, pluralSeparator)
+      if (!oldKeys || (primaryOrdinalCategories.length > 1 && isUsedAsCardinal(oldKeys[oldKeys.length - 1], usedKeys, pluralSeparator))) return false
+      return oldKeys.some(oldKey => isTranslated(getNestedValue(catalog, oldKey, keySeparator)))
+    }
     if (extractedKey.hasCount && !config.extract.disablePlurals && !extractedKey.isExpandedPlural) {
       const categories = extractedKey.isOrdinal ? primaryOrdinalCategories : primaryCardinalCategories
       return categories.some(category => {
@@ -1218,19 +1247,20 @@ async function reattributeFallbackNsKeys (
     if (nsKey === noNsToken || fallbackNamespaces.includes(nsKey)) continue
 
     const ownCatalog = await loadPrimaryCatalog(nsKey, false)
+    const usedKeys = new Set(nsKeys.map(({ key }) => key))
     const keptKeys: ExtractedKey[] = []
 
     for (const extractedKey of nsKeys) {
       // A key with a real value in its own namespace file is an intentional
       // per-namespace override — keep extracting it into that namespace.
-      if (hasTranslation(ownCatalog, extractedKey)) {
+      if (hasTranslation(ownCatalog, extractedKey, usedKeys)) {
         keptKeys.push(extractedKey)
         continue
       }
 
       let claimedBy: string | undefined
       for (const fallbackNs of fallbackNamespaces) {
-        if (hasTranslation(await loadPrimaryCatalog(fallbackNs, true), extractedKey)) {
+        if (hasTranslation(await loadPrimaryCatalog(fallbackNs, true), extractedKey, usedKeys)) {
           claimedBy = fallbackNs
           break
         }

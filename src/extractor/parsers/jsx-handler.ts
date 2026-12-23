@@ -629,7 +629,8 @@ export class JSXHandler {
       }
 
       // Special-case single-"other" languages: generate base key (or context variant) instead of key_other
-      if (pluralCategories.length === 1 && pluralCategories[0] === 'other') {
+      // (cardinals only, see call-expression-handler)
+      if (!isOrdinal && pluralCategories.length === 1 && pluralCategories[0] === 'other') {
         // Determine final default for the base/other form
         const specificDefault = optionsNode ? getObjectPropValue(optionsNode, `defaultValue${pluralSeparator}other`) as string | undefined : undefined
         const finalDefault = typeof specificDefault === 'string' ? specificDefault : (typeof defaultValue === 'string' ? defaultValue : key)

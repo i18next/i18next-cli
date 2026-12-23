@@ -208,6 +208,21 @@ describe('status (summary view)', () => {
     expect(consoleLogSpy).toHaveBeenCalledWith(expect.stringContaining('100% (4/4 keys)'))
     expect(processExitSpy).not.toHaveBeenCalled()
   })
+
+  it.each([
+    ['de', "t('place', { count, ordinal: true })", false],
+    ['de', "t('place', { count, ordinal: true }); t('place', { count })", false],
+    // English had ordinal keys before, so there they are missing
+    ['en', "t('place', { count, ordinal: true }); t('place', { count })", true],
+  ])('accepts ordinal texts where extract takes them over from, %s %s', async (lng, code, missing) => {
+    vol.fromJSON({
+      [resolve(process.cwd(), 'src/ordinal.ts')]: `import { t } from 'i18next'\n${code}`,
+      [resolve(process.cwd(), `locales/${lng}/translation.json`)]: JSON.stringify({ place_one: '{{count}}.', place_other: '{{count}}.' }),
+    })
+    const status = runStatus({ locales: [lng], extract: { input: ['src/'], output: 'locales/{{language}}/{{namespace}}.json' } })
+    if (missing) await expect(status).rejects.toThrow('Process exit called')
+    else await status
+  })
 })
 
 describe('status (detailed view)', () => {

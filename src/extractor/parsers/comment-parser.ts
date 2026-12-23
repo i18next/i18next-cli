@@ -241,7 +241,8 @@ function generatePluralKeys (
     const pluralSeparator = config.extract.pluralSeparator ?? '_'
 
     // If the only plural category is "other", prefer emitting the base key instead of "key_other"
-    if (pluralCategories.length === 1 && pluralCategories[0] === 'other') {
+    // (cardinals only, see call-expression-handler)
+    if (!isOrdinal && pluralCategories.length === 1 && pluralCategories[0] === 'other') {
       // Emit base key only
       pluginContext.addKey({
         key,
