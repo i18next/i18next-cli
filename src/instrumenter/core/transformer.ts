@@ -33,7 +33,9 @@ function bindingsFor (next: TransformerOptions['next']): { hook: string, hookMod
     case 'server': return { hook: 'getT', hookModule: next.serverModule, transModule: 'react-i18next/TransWithoutContext', call: args => `await getT(${args})` }
     // its `t` is a prop: no hook; a <Trans> without context works on both sides
     case 'shared':
+    case 'mixed':
     case 'unknown': return { hook: 'useT', hookModule: 'next-i18next/client', transModule: 'react-i18next/TransWithoutContext', call: args => `useT(${args})` }
+    case 'both':
     case 'client': return { hook: 'useT', hookModule: 'next-i18next/client', transModule: 'next-i18next/client', call: args => `useT(${args})` }
     case 'pages': return { hook: 'useTranslation', hookModule: 'next-i18next/pages', transModule: 'next-i18next/pages', call: args => `useTranslation(${args})` }
     default: return { hook: 'useTranslation', hookModule: 'react-i18next', transModule: 'react-i18next', call: args => `useTranslation(${args})` }
@@ -68,8 +70,11 @@ export function transformFile (
 
   const bindings = bindingsFor(options.next)
   // A <Trans> in a Server Component has no React context: it takes `t` and `i18n` from getT()
-  // (and in a component that Server and Client Components both render, from its props)
-  const transProps = ['server', 'shared', 'unknown'].includes(options.next?.kind ?? '') ? ' t={t} i18n={i18n}' : ''
+  // (and in a component that Server and Client Components both render, from its props). With useT() on both sides
+  // its `t` is enough, unless the file imports a <Trans> from elsewhere already
+  const nextKind = options.next?.kind ?? ''
+  const ownTrans = options.imports?.some(i => i.locals?.includes('Trans') && i.source !== 'next-i18next/client')
+  const transProps = nextKind === 'both' && !ownTrans ? ' t={t}' : ['server', 'both', 'shared', 'mixed', 'unknown'].includes(nextKind) ? ' t={t} i18n={i18n}' : ''
 
   // <Trans> attributes in the quotes the file's JSX attributes use (`title='…'` or `title="…"`)
   // (a file without quoted attributes: the quotes of its imports)
@@ -232,7 +237,7 @@ export function transformFile (
         // `t` for its t() calls (and a <Trans> in a Server Component), `i18n` for a language change (and that <Trans>)
         const own = highConfidenceCandidates.filter(c => c.insideComponent === comp.name)
         const needsT = !comp.hasUseTranslation && own.some(c => c.type !== 'jsx-mixed' || transProps)
-        const needsI18n = componentsNeedingI18n.has(comp.name) || (!!transProps && !comp.i18nParam && own.some(c => c.type === 'jsx-mixed'))
+        const needsI18n = componentsNeedingI18n.has(comp.name) || (transProps.includes('i18n') && !comp.i18nParam && own.some(c => c.type === 'jsx-mixed'))
         const missing = [needsT && 't', needsI18n && !comp.hookPattern?.names.includes('i18n') && 'i18n'].filter(Boolean)
         if (!missing.length) continue
         // that call gives `t` only to the code after it: a text before it would read `t` before its declaration

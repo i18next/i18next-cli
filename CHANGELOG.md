@@ -25,6 +25,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(extract): a key behind a type assertion that names no values (`'key' as never`, `as any`, `as string`,
   `satisfies string`) is extracted, in `t()` and in `i18nKey` of `<Trans>`. It was skipped, and its translation removed as
   unused ([react-i18next#1958](https://github.com/i18next/react-i18next/issues/1958))
+- feat(instrument): with next-i18next 16.6 or later, a component that Server and Client Components both render gets
+  `const { t } = useT()` from `next-i18next/client`, which works on both sides there, and its `<Trans>` gets `t={t}`. In
+  an app without the Pages Router, a component in a file that no page or layout imports gets it as well, unless the file
+  belongs to another package of the workspace. Until now these texts were left. They still are, with a warning that says why, with an older next-i18next, in an app that calls
+  `createServerI18next()` (`useT()` in a Server Component needs the one config of `initServerI18next()`), in `async`
+  components of such files, and in components that Server Components and the Pages Router both render
+- fix(instrument): in a Next.js app, routes and files that `extract.input` leaves out count when it finds out where a
+  component renders, and where `getT` comes from. With `components/**` alone, every component got the Pages Router's
+  `useTranslation()`
 
 ## 1.99.2
 

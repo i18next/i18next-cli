@@ -59,9 +59,9 @@ all commands.
    planned changes; then \`npx i18next-cli instrument\` to apply. Inspect the
    git diff carefully and the warnings it prints. In a Next.js app it writes
    next-i18next's calls (await getT() in Server Components, useT() in Client
-   Components); texts it left (components that Server and Client Components
-   both render, texts outside components) are listed: move them or give the
-   component a t prop. If it printed next-i18next setup steps, do them. Commit.
+   Components and in components that both render); texts it left (texts outside
+   components, for example) are listed with the reason and what to do: follow
+   that. If it printed next-i18next setup steps, do them. Commit.
 4. Extract: run \`npx i18next-cli extract\`. Verify the locale JSON files were
    written (check the extract.output path in the config). If the developer
    chose repository files only: translate the extracted keys yourself or

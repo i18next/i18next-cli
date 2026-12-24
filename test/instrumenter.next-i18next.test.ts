@@ -34,23 +34,23 @@ describe('instrumenter: Next.js apps get next-i18next', () => {
     await rm(tempDir, { recursive: true, force: true })
   })
 
-  const config = (): I18nextToolkitConfig => ({
+  const config = (input = ['{app,pages,components,lib}/**/*.{js,jsx,ts,tsx}']): I18nextToolkitConfig => ({
     locales: ['en', 'de'],
     extract: {
-      input: normalizePath(join(tempDir, '{app,pages,components,lib}/**/*.{js,jsx,ts,tsx}')),
+      input: input.map(pattern => normalizePath(join(tempDir, pattern))),
       output: normalizePath(join(tempDir, 'public/locales/{{language}}/{{namespace}}.json')),
       defaultNS: 'common'
     }
   })
 
   /** Writes the app (a package.json with `deps`, and the files), instruments it and returns the files as rewritten. */
-  async function instrument (files: Record<string, string>, deps: Record<string, string> = { next: '^16.0.0', react: '^19.0.0', 'next-i18next': '^16.4.0' }) {
+  async function instrument (files: Record<string, string>, deps: Record<string, string> = { next: '^16.0.0', react: '^19.0.0', 'next-i18next': '^16.4.0' }, input?: string[]) {
     await writeFile(join(tempDir, 'package.json'), JSON.stringify({ name: 'app', dependencies: deps }))
     for (const [name, code] of Object.entries(files)) {
       await mkdir(dirname(join(tempDir, name)), { recursive: true })
       await writeFile(join(tempDir, name), code)
     }
-    const results = await runInstrumenter(config(), { isDryRun: false, quiet: true }, logger)
+    const results = await runInstrumenter(config(input), { isDryRun: false, quiet: true }, logger)
     const out: Record<string, string> = {}
     for (const name of Object.keys(files)) out[name] = await readFile(join(tempDir, name), 'utf-8')
     return { out, results }
@@ -155,6 +155,158 @@ export default async function About() {
     expect(out['app/Base.tsx']).toContain("t('allRightsReserved', 'All rights reserved')")
     expect(out['app/Base.tsx']).toContain('t={t} i18n={i18n}>Made with')
     expect(out['app/Base.tsx']).not.toMatch(/useT|getT/)
+  })
+
+  it('counts the routes that extract.input leaves out', async () => {
+    const { out } = await instrument({
+      'app/page.tsx': "import { Card } from '../components/Card'\nexport default function Page() { return <Card /> }\n",
+      'pages/index.tsx': "import { Old } from '../components/Old'\nexport default function Home() { return <Old /> }\n",
+      'components/Card.tsx': 'export const Card = () => <p>Add this to the cart</p>\n',
+      'components/Old.tsx': 'export const Old = () => <p>An old page of ours</p>\n'
+    }, undefined, ['components/**/*.tsx'])
+    expect(out['components/Card.tsx']).toContain('const { t } = await getT()')
+    expect(out['components/Old.tsx']).toContain("import { useTranslation } from 'next-i18next/pages'")
+  })
+
+  it('finds the server module that extract.input leaves out, and not the files of a nested package', async () => {
+    const { out } = await instrument({
+      'tsconfig.json': '{ "compilerOptions": { "paths": { "@/*": ["./*"] } } }',
+      'i18n.server.ts': "import { createServerI18next } from 'next-i18next/server'\nexport const { getT } = createServerI18next({})\n",
+      'app/page.tsx': "import { getT } from '../i18n.server'\nimport { Card } from '@/components/Card'\nexport default async function Page() { const { t } = await getT(); return <Card title={t('a')} /> }\n",
+      'components/Card.tsx': 'export const Card = () => <p>Add this to the cart</p>\n',
+      // its `@/components/Card` is its own
+      'packages/admin/package.json': '{}',
+      'packages/admin/Widget.tsx': "'use client'\nimport { Card } from '@/components/Card'\nexport const Widget = () => <Card />\n"
+    }, undefined, ['components/**/*.tsx'])
+    expect(out['components/Card.tsx']).toContain("import { getT } from '../i18n.server'")
+    expect(out['components/Card.tsx']).toContain('await getT()')
+  })
+
+  it("reads 'use client' after many comments, and is not slowed down by a file without it", async () => {
+    const comments = '/* one of many * comments **/\n'.repeat(200)
+    const { kinds } = await classifyNextFiles(new Map([
+      ['app/page.tsx', "import './A'\nimport './B'"],
+      ['app/A.tsx', `${comments}'use client'\n`],
+      ['app/B.tsx', `${comments}export const b = 1\n`]
+    ]), tempDir)
+    expect(Object.fromEntries(kinds)).toEqual({ 'app/page.tsx': 'server', 'app/A.tsx': 'client', 'app/B.tsx': 'server' })
+  })
+
+  describe('with useT() on both sides (next-i18next 16.6)', () => {
+    const deps = { next: '^16.3.0', react: '^19.0.0', 'next-i18next': '^16.6.0' }
+    const app = {
+      'app/page.tsx': "import { Header } from './Header'\nexport default async function Page() { return <Header /> }\n",
+      'app/client/page.tsx': "'use client'\nimport { Header } from '../Header'\nexport default function Page() { return <Header /> }\n",
+      'app/Header.tsx': 'export const Header = () => <header><h2>Welcome to the shop</h2><p>Made with <a href="/x">love</a> here</p></header>\n'
+    }
+    const init = { 'i18n.server.ts': "import { initServerI18next } from 'next-i18next/server'\nexport const { getT } = initServerI18next({})\n" }
+    const create = { 'i18n.server.ts': "import { createServerI18next } from 'next-i18next/server'\nexport const { getT } = createServerI18next({})\n" }
+
+    it('gives a component that both sides render useT(), and its <Trans> the t', async () => {
+      const { out } = await instrument({ ...init, ...app }, deps)
+
+      expect(out['app/Header.tsx']).toContain("import { useT, Trans } from 'next-i18next/client'")
+      expect(out['app/Header.tsx']).toContain('const { t } = useT()')
+      expect(out['app/Header.tsx']).toContain("t('welcomeToTheShop', 'Welcome to the shop')")
+      expect(out['app/Header.tsx']).toContain('t={t}>Made with')
+      expect(out['app/Header.tsx']).not.toMatch(/async|getT|i18n=/)
+      expect(warnings).toEqual([])
+    })
+
+    it('leaves it alone with an older version, and with createServerI18next() alone, where useT() throws', async () => {
+      for (const [server, version] of [[init, { ...deps, 'next-i18next': '^16.4.0' }], [create, deps]] as const) {
+        warnings = []
+        const { out } = await instrument({ ...server, ...app }, version)
+        expect(out['app/Header.tsx']).toBe(app['app/Header.tsx'])
+        expect(warnings.join('\n')).toContain('with next-i18next 16.6 or later, when initServerI18next()')
+      }
+    })
+
+    it('goes by the installed version, not by the range', async () => {
+      await mkdir(join(tempDir, 'node_modules/next-i18next'), { recursive: true })
+      await writeFile(join(tempDir, 'node_modules/next-i18next/package.json'), '{ "version": "16.10.1" }')
+      const { out } = await instrument({ ...init, ...app }, { ...deps, 'next-i18next': '^16.4.0' })
+      expect(out['app/Header.tsx']).toContain('useT()')
+    })
+
+    it('does it in an app without next-i18next, which gets the latest, and in a file no route imports', async () => {
+      const { out } = await instrument({ ...app, 'components/Orphan.tsx': 'export const Orphan = () => <p>Nobody imports me here</p>\n' }, { next: '^16.3.0', react: '^19.0.0' })
+      expect(out['app/Header.tsx']).toContain('useT()')
+      expect(out['components/Orphan.tsx']).toContain('useT()')
+      expect(infos.join('\n')).toContain('App Router: i18n.config')
+    })
+
+    it('gives a <Trans> from elsewhere the i18n it needs', async () => {
+      const { out } = await instrument({
+        ...init,
+        ...app,
+        'app/Header.tsx': "import { Trans } from 'react-i18next/TransWithoutContext'\nexport const Header = ({ t, i18n }) => <p><Trans i18nKey=\"a\" t={t} i18n={i18n}>Hi <b>you</b></Trans></p>\nexport const Footer = () => <p>Made with <a href=\"/x\">love</a> here</p>\n"
+      }, deps)
+      expect(out['app/Header.tsx']).toContain('const { t, i18n } = useT()')
+      expect(out['app/Header.tsx']).toContain('t={t} i18n={i18n}>Made with')
+    })
+
+    it('finds the server module by its imports, wherever it lies, and not by a comment or a snippet', async () => {
+      const comment = "// not initServerI18next(): each brand has its own config\nimport { createServerI18next } from 'next-i18next/server'\nexport const getBrand = async (c) => createServerI18next(c)\nexport const shown = \"import { initServerI18next } from 'next-i18next/server'\"\n"
+      const inApp = { ...app, 'app/page.tsx': app['app/page.tsx'].replace('{ return', "{ const { getT } = await getBrand('a'); return") }
+      const left = await instrument({ 'server/deep/i18n.ts': comment, ...inApp }, deps, ['{app,components}/**/*.tsx'])
+      expect(left.out['app/Header.tsx']).toBe(app['app/Header.tsx'])
+      await rm(join(tempDir, 'server'), { recursive: true })
+      // its server module is in another package: not known to work
+      const unknown = await instrument(inApp, deps)
+      expect(unknown.out['app/Header.tsx']).toBe(app['app/Header.tsx'])
+
+      const { out } = await instrument({ 'server/deep/i18n.ts': init['i18n.server.ts'], ...inApp }, deps, ['{app,components}/**/*.tsx'])
+      expect(out['app/Header.tsx']).toContain('useT()')
+    })
+
+    it('leaves it alone in an app with both, whose tenants would get the texts of the main config', async () => {
+      const { out } = await instrument({ ...init, 'tenants.ts': create['i18n.server.ts'], ...app }, deps)
+      expect(out['app/Header.tsx']).toBe(app['app/Header.tsx'])
+    })
+
+    it('leaves a file no route imports in another package of the workspace', async () => {
+      const { out } = await instrument({ ...init, ...app, 'packages/ui/package.json': '{}', 'packages/ui/Badge.tsx': 'export const Badge = () => <p>Free shipping today</p>\n' }, deps, ['{app,packages}/**/*.tsx'])
+      expect(out['app/Header.tsx']).toContain('useT()')
+      expect(out['packages/ui/Badge.tsx']).not.toMatch(/useT|getT/)
+    })
+
+    it('gives no hook to an async component whose <Trans> needs i18n', async () => {
+      const header = "import { Trans } from 'react-i18next/TransWithoutContext'\nexport async function Header({ t }) { return <p>Our <b>prices</b> today</p> }\nexport const Old = ({ t, i18n }) => <Trans t={t} i18n={i18n} i18nKey='a' />\n"
+      const { out } = await instrument({ ...init, ...app, 'app/Header.tsx': header }, deps)
+      expect(out['app/Header.tsx']).toBe(header)
+      expect(warnings.join('\n')).toContain('useT() does not work in an async component')
+    })
+
+    it('takes an app with API routes only under pages/ as one without the Pages Router', async () => {
+      const { out } = await instrument({
+        ...init,
+        ...app,
+        'pages/api/hi.ts': 'export default (req, res) => res.json({})\n',
+        'components/Orphan.tsx': 'export const Orphan = () => <p>Nobody imports me here</p>\n'
+      }, deps)
+      expect(out['components/Orphan.tsx']).toContain('useT()')
+    })
+
+    it('leaves async components there, and what the Pages Router renders as well', async () => {
+      const { out } = await instrument({
+        ...init,
+        ...app,
+        'app/Header.tsx': app['app/Header.tsx'] + 'export async function Prices() { return <p>Our prices today</p> }\n',
+        'app/other/page.tsx': "import { Card } from '../../components/Card'\nexport default function Page() { return <Card /> }\n",
+        'pages/index.tsx': "import { Card } from '../components/Card'\nexport default function Home() { return <Card /> }\n",
+        'components/Card.tsx': 'export const Card = () => <p>Add this to the cart</p>\n',
+        'components/Orphan.tsx': 'export const Orphan = () => <p>Nobody imports me here</p>\n'
+      }, deps)
+
+      expect(out['app/Header.tsx']).toContain("t('welcomeToTheShop'")
+      expect(out['app/Header.tsx']).toContain('<p>Our prices today</p>')
+      expect(out['components/Card.tsx']).not.toMatch(/useT|getT/)
+      expect(out['components/Orphan.tsx']).not.toMatch(/useT|getT/)
+      expect(warnings.join('\n')).toContain('async components in files that Client Components may import')
+      expect(warnings.join('\n')).toContain('Server Components and the Pages Router both render')
+      expect(warnings.join('\n')).toContain('no page or layout imports')
+    })
   })
 
   it('leaves API routes, texts outside components and next-i18next language switches alone', async () => {

@@ -17,7 +17,7 @@ import { normalizeSpansToCharIndices, collectIgnoredLineRanges } from '../../ext
 import { getOutputPath, isWorkspaceRoot, readProjectDeps } from '../../utils/file-utils.js'
 import { findKeys } from '../../extractor/core/key-finder.js'
 import { matchesFunctionPattern } from '../../extractor/utils/function-matcher.js'
-import { classifyNextFiles, projectPath, type NextFileKind } from './next-files.js'
+import { classifyNextFiles, hookWorksOnServer, inOwnPackage, projectPath, realPath, withProjectFiles, type NextFileKind } from './next-files.js'
 import { usesMessageFormat, toMessageFormatPlaceholders } from '../../utils/message-format.js'
 
 /**
@@ -90,12 +90,20 @@ export async function runInstrumenter (
     }
     const nextI18next = !!deps['next-i18next'] || await anyImports(/^next-i18next(?:\/[\w/]+)?$/, NEXT_I18NEXT_IMPORT_RE) ||
       (!!deps.next && !deps.i18next && !deps['react-i18next'] && !await anyImports(/^(?:i18next|react-i18next)$/, I18NEXT_IMPORT_RE))
-    const nextFiles = nextI18next ? await classifyNextFiles(contents) : undefined
+    const projectFiles = nextI18next ? await withProjectFiles(contents) : contents
+    const nextFiles = nextI18next ? await classifyNextFiles(projectFiles) : undefined
     // The names other files import and read when they are imported themselves: no getter for them
     const readElsewhere = new Set<string>()
     for (const [file, code] of contents) for (const name of await importedNamesReadAtImport(file, code)) readElsewhere.add(name)
     const nextKinds = nextFiles?.kinds
-    const serverModule = nextI18next ? findServerModule(contents) : undefined
+    const serverModule = nextI18next ? findServerModule(projectFiles) : undefined
+    if (nextKinds && await hookWorksOnServer(deps['next-i18next'], await serverSetupImports(projectFiles), [...projectFiles.values()].some(code => /\bgetT\b/.test(code)))) {
+      // (a file no route imports may as well be one of the Pages Router, in an app that has one)
+      const hasPages = [...nextKinds.keys()].some(file => /^pages\/(?!api\/)/.test(projectPath(file)))
+      for (const [file, kind] of nextKinds) {
+        if (kind === 'shared' || (kind === 'unknown' && !hasPages && inOwnPackage(file))) nextKinds.set(file, 'both')
+      }
+    }
 
     // Initialize plugins
     const plugins = config.plugins || []
@@ -313,7 +321,7 @@ export async function runInstrumenter (
     if (nextI18next && totalTransformed > 0) {
       // next-i18next sets i18next up itself (its config, the proxy, the root layout or appWithTranslation)
       // a page loads its namespaces itself, with serverSideTranslations() (or a helper it imports that calls it)
-      const loads = (file: string) => [file, ...nextFiles!.imports.get(file) ?? []].some(f => contents.get(f)!.includes('serverSideTranslations'))
+      const loads = (file: string) => [file, ...nextFiles!.imports.get(file) ?? []].some(f => projectFiles.get(f)!.includes('serverSideTranslations'))
       const pagesWithoutProps = results.filter(r => nextKinds?.get(r.file) === 'pages' && isPagesRoute(r.file) && !loads(r.file)).map(r => r.file)
       if (pagesWithoutProps.length) {
         logger.warn(`These pages need serverSideTranslations() in getStaticProps or getServerSideProps, or their texts render untranslated (https://www.i18next.com/next/pages-router/setup):\n${pagesWithoutProps.map(f => `  ${f}`).join('\n')}`)
@@ -323,7 +331,7 @@ export async function runInstrumenter (
         logger.info([
           'The code now uses next-i18next. Set it up:',
           `  npm install next-i18next i18next react-i18next${config.extract.messageFormat === 'icu' ? ' i18next-icu intl-messageformat' : config.extract.messageFormat === 'mf2' ? ' i18next-mf2' : ''}`,
-          ...(kinds.has('server') || kinds.has('client') ? ['  App Router: i18n.config, proxy and root layout, https://www.i18next.com/next/app-router/setup (no [lng] folder: localeInPath: false)'] : []),
+          ...(kinds.has('server') || kinds.has('client') || kinds.has('both') ? ['  App Router: i18n.config, proxy, server module (initServerI18next) and root layout, https://www.i18next.com/next/app-router/setup (no [lng] folder: localeInPath: false)'] : []),
           ...(kinds.has('pages') ? ['  Pages Router: next-i18next.config.js, appWithTranslation and serverSideTranslations, https://www.i18next.com/next/pages-router/setup'] : [])
         ].join('\n'))
       }
@@ -396,6 +404,24 @@ async function importsModule (file: string, code: string, moduleRe: RegExp, text
   }
 }
 
+/** Which of `initServerI18next` and `createServerI18next` the app imports: by its statements, not by a comment or a snippet. */
+async function serverSetupImports (files: Map<string, string>): Promise<Set<string>> {
+  const imported = new Set<string>()
+  for (const [file, code] of files) {
+    if (!/\b(?:init|create)ServerI18next\b/.test(code)) continue
+    try {
+      for (const item of (await parseSource(code, file)).body) {
+        if (item.type !== 'ImportDeclaration') continue
+        for (const spec of item.specifiers) imported.add((spec.type === 'ImportSpecifier' && spec.imported?.value) || spec.local.value)
+      }
+    } catch {
+      // it cannot be read: as with several configs, where a component takes `t` as a prop
+      imported.add('createServerI18next')
+    }
+  }
+  return imported
+}
+
 /**
  * The module the app imports `getT` from when it is not `next-i18next/server` (`createServerI18next` in its
  * own `i18n.server.ts`, so no init order matters): an alias as written, a relative one as an absolute path.
@@ -404,7 +430,7 @@ function findServerModule (contents: Map<string, string>): string | undefined {
   for (const [file, code] of contents) {
     for (const [, names, source] of code.matchAll(/import\s*\{([^}]*)\}\s*from\s*['"]([^'"]+)['"]/g)) {
       if (!/\bgetT\b/.test(names) || source === 'next-i18next/server') continue
-      return source.startsWith('.') ? resolve(dirname(file), source) : source
+      return source.startsWith('.') ? resolve(dirname(realPath(file)), source) : source
     }
   }
   return undefined
@@ -414,7 +440,7 @@ function findServerModule (contents: Map<string, string>): string | undefined {
 function serverModuleFor (serverModule: string | undefined, file: string): string {
   if (!serverModule) return 'next-i18next/server'
   if (!isAbsolute(serverModule)) return serverModule
-  const rel = relative(dirname(resolve(file)), serverModule).replace(/\\/g, '/').replace(/\.(?:tsx?|jsx?|mjs)$/, '')
+  const rel = relative(dirname(realPath(file)), serverModule).replace(/\\/g, '/').replace(/\.(?:tsx?|jsx?|mjs)$/, '')
   return rel.startsWith('.') ? rel : `./${rel}`
 }
 
@@ -729,16 +755,18 @@ function serverDirectiveSpans (ast: any): Array<{ start: number, end: number }> 
 
 const NEXT_API = 'Left API routes as they are: their texts are responses, not pages (getT() there needs { lng } from the request).'
 const NEXT_DIRECTIVE = "Left Server Actions and cached functions ('use server', 'use cache') as they are: getT() there needs { lng } passed in."
-const NEXT_UNKNOWN = "Skipped the texts of files that no page or layout imports (as far as the imports resolve), so it is not known whether Server or Client Components render them: add 'use client' to a Client Component, then run instrument again."
+const NEXT_UNKNOWN = "Skipped the texts of files that no page or layout imports (as far as the imports resolve), so it is not known what renders them (Server or Client Components, the Pages Router): import them where they are used, or add 'use client' to a Client Component, then run instrument again."
 const NEXT_OUTSIDE = 'Skipped texts outside components: next-i18next has no global t(). Move them into a component (or, in a Server Component file, an async function), then run instrument again.'
-const NEXT_SHARED = 'Skipped the texts of components that Server and Client Components both render, where neither getT() nor a hook works: give them a `t` prop (from getT() or useT() in the callers), then run instrument again.'
+const NEXT_SHARED = 'Skipped the texts of components that Server and Client Components both render. useT() works in them with next-i18next 16.6 or later, when initServerI18next() sets the one config of your app. Set it up so, or, with several configs (createServerI18next()), give them a `t` prop (from getT() or useT() in the callers), then run instrument again.'
+const NEXT_MIXED = 'Skipped the texts of components that Server Components and the Pages Router both render, where neither getT() nor a hook works: give them a `t` prop (from getT() or useTranslation() in the callers), then run instrument again.'
+const NEXT_ASYNC = 'Skipped the texts of async components in files that Client Components may import as well: useT() does not work in an async component, and getT() would bring server code into the browser. Move them into a file that only Server Components import, then run instrument again.'
 const NEXT_WRAPPED = 'Skipped the texts of Server Components wrapped in a call (memo, forwardRef), which cannot become async for getT().'
 const NEXT_LANGUAGE_CHANGE = 'Language switches left as they are: next-i18next changes the language through the route (/de/…) or useChangeLanguage() from next-i18next/client. Wire these by hand.'
 
 /**
  * Takes out the candidates next-i18next cannot translate where they are: outside a component (no global `t`), in
- * a component rendered on both sides without a `t` prop, a <Trans> there, in a Server Component that cannot
- * become async. Returns what it dropped, by reason.
+ * a component rendered on both sides without a `t` prop (where useT() does not work on both), a <Trans> there, in a
+ * Server Component that cannot become async. Returns what it dropped, by reason.
  */
 function dropForNextI18next (
   candidates: CandidateString[],
@@ -755,9 +783,11 @@ function dropForNextI18next (
     // a <Trans> takes its `t` from the React context, in any render code of a Client Component
     if (!comp) return c.type === 'jsx-mixed' && (kind === 'client' || kind === 'pages') ? null : NEXT_OUTSIDE
     // with `t` and `i18n` props, a <Trans> takes them both and works on either side
-    if ((kind === 'shared' || kind === 'unknown') && (!comp.hasUseTranslation || (c.type === 'jsx-mixed' && !comp.i18nParam))) {
-      return kind === 'shared' ? NEXT_SHARED : NEXT_UNKNOWN
+    if ((kind === 'shared' || kind === 'mixed' || kind === 'unknown') && (!comp.hasUseTranslation || (c.type === 'jsx-mixed' && !comp.i18nParam))) {
+      return kind === 'shared' ? NEXT_SHARED : kind === 'mixed' ? NEXT_MIXED : NEXT_UNKNOWN
     }
+    // (a <Trans> may need `i18n` as well, which no hook gives it there)
+    if (kind === 'both' && comp.isAsync && (!comp.hasUseTranslation || (c.type === 'jsx-mixed' && !comp.i18nParam && !comp.hookPattern))) return NEXT_ASYNC
     if (kind === 'server' && comp.wrapped && !comp.hasUseTranslation) return NEXT_WRAPPED
     return null
   }

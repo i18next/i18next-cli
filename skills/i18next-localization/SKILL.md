@@ -55,9 +55,9 @@ So you know the shape before you start, and can tell the user:
 
 Run `instrument --dry-run` first and show the user the plan. After applying,
 inspect the git diff and the warnings: in a Next.js app it writes next-i18next's
-calls (`await getT()` in Server Components, `useT()` in Client Components) and
-lists the texts it left, such as those of components both render. Commit before
-extracting.
+calls (`await getT()` in Server Components, `useT()` in Client Components and in
+components that both render) and lists the texts it left, with the reason and what
+to do. Commit before extracting.
 
 **The runtime library is your job, not the CLI's.** `init` writes config; it does
 not install anything. `init` is an interactive wizard, so run it with `--yes` and
