@@ -34,6 +34,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fix(instrument): in a Next.js app, routes and files that `extract.input` leaves out count when it finds out where a
   component renders, and where `getT` comes from. With `components/**` alone, every component got the Pages Router's
   `useTranslation()`
+- fix(windows): an absolute path with backslashes in `extract.input` or `types.input` (`C:\app\src\a.tsx`, as `path.join`
+  gives it) finds its files again. With minimatch 11.0.23, which a new install gets since 2026-12-25, no file matched. Such
+  a path can now hold wildcards, too
 
 ## 1.99.2
 

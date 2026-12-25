@@ -14,7 +14,7 @@ import { createSpinnerLike } from '../../utils/wrap-ora.js'
 import { ConsoleLogger } from '../../utils/logger.js'
 import { ignoredAttributeSet, ignoredTags, importAliases, jsxElementName, resolveElementAttributes, translatableAttributeSet, translatablePropertySet } from '../../utils/jsx-attributes.js'
 import { normalizeSpansToCharIndices, collectIgnoredLineRanges } from '../../extractor/parsers/ast-utils.js'
-import { getOutputPath, isWorkspaceRoot, readProjectDeps } from '../../utils/file-utils.js'
+import { getOutputPath, isWorkspaceRoot, readProjectDeps, toGlobPatterns } from '../../utils/file-utils.js'
 import { findKeys } from '../../extractor/core/key-finder.js'
 import { matchesFunctionPattern } from '../../extractor/utils/function-matcher.js'
 import { classifyNextFiles, hookWorksOnServer, inOwnPackage, projectPath, realPath, withProjectFiles, type NextFileKind } from './next-files.js'
@@ -3324,7 +3324,7 @@ async function getSourceFilesForInstrumentation (config: I18nextToolkitConfig): 
     ? config.extract.ignore
     : config.extract.ignore ? [config.extract.ignore] : []
 
-  return await glob(config.extract.input, {
+  return await glob(toGlobPatterns(config.extract.input), {
     ignore: [...defaultIgnore, ...userIgnore],
     cwd: process.cwd(),
     // A directory named e.g. `abc.tsx` matches the input globs

@@ -362,3 +362,13 @@ export function inferFormatFromPath (
   if (filePath.endsWith('.json')) return 'json'
   return defaultFormat || 'json'
 }
+
+/**
+ * Input patterns for `glob`, with an absolute Windows path (`C:\app\src\a.tsx`, `\\server\share\a.tsx`) in
+ * forward slashes: glob reads a backslash as an escape and finds no file. Any other pattern stays as it is,
+ * since `app/\[id\]/*.tsx` escapes on purpose.
+ */
+export function toGlobPatterns (patterns: string | string[]): string[] {
+  return (Array.isArray(patterns) ? patterns : [patterns])
+    .map(pattern => /^(?:[a-z]:\\|\\\\[^\\])/i.test(pattern) ? pattern.replace(/\\/g, '/') : pattern)
+}

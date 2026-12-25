@@ -7,7 +7,7 @@ import { mkdir, readFile, writeFile, access } from 'node:fs/promises'
 import { basename, extname, resolve, dirname, join, relative } from 'node:path'
 import { transform } from '@swc/core'
 import type { I18nextToolkitConfig, Logger } from './types.js'
-import { getOutputPath } from './utils/file-utils.js'
+import { getOutputPath, toGlobPatterns } from './utils/file-utils.js'
 import { JsonParser, JsonObjectNode } from '@croct/json5-parser'
 import yaml from 'yaml'
 import vm from 'node:vm'
@@ -147,7 +147,7 @@ export async function runTypesGenerator (
       return { changed: false, changedFiles: [] }
     }
 
-    const resourceFiles = await glob(config.types.input, { cwd: process.cwd() })
+    const resourceFiles = await glob(toGlobPatterns(config.types.input), { cwd: process.cwd() })
     const basePath = config.types.basePath ? getOutputPath(config.types.basePath, config.extract.primaryLanguage) : undefined
 
     const resources: Resource[] = []

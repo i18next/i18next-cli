@@ -19,6 +19,7 @@ import { runRenameKey } from './rename-key.js'
 import { runInstrumenter } from './instrumenter/index.js'
 import { runLocalize } from './localize/index.js'
 import { getNestedKeys, getNestedValue } from './utils/nested-object.js'
+import { toGlobPatterns } from './utils/file-utils.js'
 import type { I18nextToolkitConfig, TranslationResult } from './types.js'
 
 const program = new Command()
@@ -505,7 +506,7 @@ const globBases = (pattern: string): string[] => {
 }
 // helper to expand one or many glob patterns
 const expandGlobs = async (patterns: string | string[] = []) => {
-  const arr = toArray(patterns)
+  const arr = toGlobPatterns(toArray(patterns))
   const sets = await Promise.all(arr.map(p => glob(p || '', { nodir: true })))
   return Array.from(new Set(sets.flat()))
 }

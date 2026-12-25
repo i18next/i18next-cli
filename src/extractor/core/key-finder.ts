@@ -7,6 +7,7 @@ import { initializePlugins, createPluginContext, ConflictError } from '../plugin
 import { ASTVisitors } from './ast-visitors.js'
 import { ExpressionResolver } from '../parsers/expression-resolver.js'
 import { getTsConfigAliases } from '../../config.js'
+import { toGlobPatterns } from '../../utils/file-utils.js'
 
 /**
  * Main function for finding translation keys across all source files in a project.
@@ -165,7 +166,7 @@ async function processSourceFiles (config: I18nextToolkitConfig): Promise<string
     ? config.extract.ignore
     : config.extract.ignore ? [config.extract.ignore] : []
 
-  const files = await glob(config.extract.input, {
+  const files = await glob(toGlobPatterns(inputPatterns), {
     // Combine default ignore patterns with user-configured ones
     ignore: [...defaultIgnore, ...userIgnore],
     cwd: process.cwd(),
