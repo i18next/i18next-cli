@@ -411,6 +411,32 @@ function replaceKeyWithRegex (
   const stringLiteral = ['\'', '"', '`'].map(q => `${q}(?:[^${q}\\\\]|\\\\.)*${q}`).join('|')
   const defaultValueArg = `(?:\\s*,\\s*(?:${stringLiteral}))?`
 
+  // What is between the braces of an options object. Braces in strings ('Hi {{name}}') or comments, and up to three
+  // levels of nested braces do not end it.
+  const optionsPart = `[^{}'"\`/]|${stringLiteral}|//[^\\n]*(?=\\n)|/\\*(?:[^*]|\\*(?!/))*\\*/|/(?![/*])`
+  let optionsBody = `(?:${optionsPart})*`
+  for (let level = 0; level < 3; level++) {
+    optionsBody = `(?:${optionsPart}|\\{${optionsBody}\\})*`
+  }
+  // The end of a call, with an optional trailing comma
+  const callEnd = '\\s*(?:,\\s*)?\\)'
+
+  // The options object as the last argument of a call
+  const lastOptions = new RegExp(`\\{${optionsBody}\\}(?=${callEnd}$)`)
+  const lastOptionsArg = new RegExp(`\\s*,\\s*\\{${optionsBody}\\}${callEnd}$`)
+
+  // A line comment at the end would comment out the code after it
+  const endsInComment = (props: string) => /\/\/[^\n]*$/.test(props)
+
+  // Replace the options object of a call with the props around its ns option
+  const removeNsOption = (call: string, beforeNs: string, afterNs: string): string => {
+    const props = /^\s*,/.test(afterNs) ? beforeNs + afterNs.replace(/^\s*,\s*/, '') : beforeNs.replace(/,\s*$/, '') + afterNs
+    const obj = props.replace(/,?\s*$/, '').trim()
+    return obj
+      ? call.replace(lastOptions, () => `{${obj}${endsInComment(obj) ? '\n' : ''}}`)
+      : call.replace(lastOptionsArg, ')')
+  }
+
   // Helper to create function-prefix regex fragment
   const fnPrefixToRegex = (fnPattern: string) => {
     if (fnPattern.startsWith('*.')) {
@@ -463,21 +489,13 @@ function replaceKeyWithRegex (
       hasKeyInNamespace(oldParts.namespace)
     ) {
       const nsRegexToDefault = new RegExp(
-        `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\bns\\s*:\\s*(['"\`])${escapeRegex(oldParts.namespace)}\\3([^}]*)\\}\\s*\\)`,
+        `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{(${optionsBody})\\bns\\s*:\\s*(['"\`])${escapeRegex(oldParts.namespace)}\\3(${optionsBody})\\}${callEnd}`,
         'g'
       )
       newCode = newCode.replace(nsRegexToDefault, (match, keyQ, beforeNs, nsQ, afterNs) => {
         changes++
-        const obj = (beforeNs + afterNs).replace(/,?\s*$/, '').replace(/^\s*,?/, '').trim()
-        let updated = match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${keyQ}${newParts.key}${keyQ}`)
-
-        if (obj) {
-          updated = updated.replace(/\{[^}]*\}(?=\s*\)$)/, `{${obj}}`)
-        } else {
-          updated = updated.replace(/\s*,\s*\{[^}]*\}\s*\)$/, ')')
-        }
-
-        return updated
+        const updated = match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${keyQ}${newParts.key}${keyQ}`)
+        return removeNsOption(updated, beforeNs, afterNs)
       })
     }
 
@@ -490,15 +508,12 @@ function replaceKeyWithRegex (
     //
     if (oldParts.namespace && newParts.namespace && hasKeyInNamespace(oldParts.namespace)) {
       const nsRegexFullKey = new RegExp(
-        `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\bns\\s*:\\s*(['"\`])${escapeRegex(oldParts.namespace)}\\3([^}]*)\\}\\s*\\)`,
+        `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{(${optionsBody})\\bns\\s*:\\s*(['"\`])${escapeRegex(oldParts.namespace)}\\3(${optionsBody})\\}${callEnd}`,
         'g'
       )
 
       newCode = newCode.replace(nsRegexFullKey, (match, keyQ, beforeNs, nsQ, afterNs) => {
         changes++
-        // remaining props except ns
-        const obj = (beforeNs + afterNs).replace(/,?\s*$/, '').replace(/^\s*,?/, '').trim()
-
         // start by replacing the key (preserve original quote style)
         let updated = match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${keyQ}${newParts.key}${keyQ}`)
 
@@ -508,11 +523,7 @@ function replaceKeyWithRegex (
           // moving across namespaces
           if (defaultNS === newParts.namespace) {
             // moving INTO the default namespace -> remove the ns property
-            if (obj) {
-              updated = updated.replace(/\{[^}]*\}(?=\s*\)$)/, `{${obj}}`)
-            } else {
-              updated = updated.replace(/\s*,\s*\{[^}]*\}\s*\)$/, ')')
-            }
+            updated = removeNsOption(updated, beforeNs, afterNs)
           } else {
             // replace ns value to new namespace
             updated = updated.replace(new RegExp(`(\\bns\\s*:\\s*['"\`])${escapeRegex(oldParts.namespace ?? '')}(['"\`])`), `$1${newParts.namespace ?? ''}$2`)
@@ -604,7 +615,7 @@ function replaceKeyWithRegex (
         hasKeyInNamespace(oldParts.namespace)
       ) {
         const regexOptionsNoNs = new RegExp(
-          `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\}\\s*\\)`,
+          `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{(${optionsBody})\\}${callEnd}`,
           'g'
         )
         newCode = newCode.replace(regexOptionsNoNs, (match, q, objContents) => {
@@ -612,11 +623,12 @@ function replaceKeyWithRegex (
           if (/\bns\s*:\s*['"`]/.test(objContents)) return match
           changes++
           const obj = objContents.replace(/,?\s*$/, '').trim()
-          const newObj = obj ? `${obj}, ns: '${newParts.namespace}'` : `ns: '${newParts.namespace}'`
+          const ns = `ns: '${newParts.namespace}'`
+          const newObj = endsInComment(obj) ? `${ns}, ${obj}\n` : obj ? `${obj}, ${ns}` : ns
           // replace the key and the object contents (preserve spacing minimally)
           return match
             .replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${q}${newParts.key}${q}`)
-            .replace(/\{[^}]*\}(?=\s*\)$)/, `{ ${newObj} }`)
+            .replace(lastOptions, () => `{ ${newObj} }`)
         })
       }
 
@@ -624,7 +636,7 @@ function replaceKeyWithRegex (
       //        t('key', { user: 'name' }) -> t('key2', { user: 'name' })
       if (oldParts.namespace === newParts.namespace && oldParts.namespace === defaultNS) {
         const regexKeyWithOptions = new RegExp(
-          `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\}\\s*\\)`,
+          `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{(${optionsBody})\\}${callEnd}`,
           'g'
         )
         newCode = newCode.replace(regexKeyWithOptions, (match, q, objContents) => {
@@ -647,12 +659,12 @@ function replaceKeyWithRegex (
       defaultNS === oldParts.namespace &&
       hasKeyInNamespace(oldParts.namespace)
     ) {
-      const regexKeyWithParen = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*\\)`, 'g')
+      const regexKeyWithParen = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}${callEnd}`, 'g')
       newCode = newCode.replace(regexKeyWithParen, (match, quote) => {
         changes++
         return match
           .replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${quote}${newParts.key}${quote}`)
-          .replace(/\s*\)$/, `, { ns: '${newParts.namespace}' })`)
+          .replace(new RegExp(`${callEnd}$`), `, { ns: '${newParts.namespace}' })`)
       })
     }
 
@@ -667,7 +679,7 @@ function replaceKeyWithRegex (
     // eslint-disable-next-line no-lone-blocks
     {
       if (oldParts.namespace === defaultNS) {
-        const regexKeyNoOptions = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*\\)`, 'g')
+        const regexKeyNoOptions = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}${callEnd}`, 'g')
         newCode = newCode.replace(regexKeyNoOptions, (match, q) => {
           changes++
           const replacementKey = newParts.key
@@ -681,15 +693,15 @@ function replaceKeyWithRegex (
     //
     {
       const jsxPatterns = [
-        { orig: oldParts.fullKey, regex: new RegExp(`i18nKey=(['"\`])${escapeRegex(oldParts.fullKey)}\\1`, 'g') },
-        { orig: oldParts.key, regex: new RegExp(`i18nKey=(['"\`])${escapeRegex(oldParts.key)}\\1`, 'g') }
+        { orig: oldParts.fullKey, regex: new RegExp(`i18nKey=(\\{\\s*)?(['"\`])${escapeRegex(oldParts.fullKey)}\\2`, 'g') },
+        { orig: oldParts.key, regex: new RegExp(`i18nKey=(\\{\\s*)?(['"\`])${escapeRegex(oldParts.key)}\\2`, 'g') }
       ]
       for (const p of jsxPatterns) {
-        newCode = newCode.replace(p.regex, (match, q) => {
+        newCode = newCode.replace(p.regex, (match, brace = '', q) => {
           changes++
           const nsSepStr = nsSeparator === false ? ':' : nsSeparator
           const replacement = (p.orig === oldParts.fullKey && oldParts.fullKey.includes(nsSepStr)) ? newParts.fullKey : newParts.key
-          return `i18nKey=${q}${replacement}${q}`
+          return `i18nKey=${brace}${q}${replacement}${q}`
         })
       }
     }

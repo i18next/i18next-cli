@@ -1555,4 +1555,117 @@ const d = t(\`old.key\`)`
     expect((await runRenameKey(config, 'common:title', 'common:heading')).success).toBe(true)
     expect(await readFile(join(testDir, 'test.ts'), 'utf-8')).toContain("t('heading', { ns: 'common', defaultValue: 'Title' })")
   })
+
+  describe('calls with nested options and trailing commas', () => {
+    const lines = (...code: string[]) => code.join('\n')
+    const rename = async (code: string, namespaces: Record<string, any>, oldKey: string, newKey: string) => {
+      const config = {
+        locales: ['en'],
+        extract: {
+          input: [join(testDir, '*.tsx')],
+          output: join(testDir, 'locales/{{language}}/{{namespace}}.json')
+        }
+      }
+      await writeFile(join(testDir, 'test.tsx'), code)
+      await mkdir(join(testDir, 'locales/en'), { recursive: true })
+      for (const [ns, translations] of Object.entries(namespaces)) {
+        await writeFile(join(testDir, `locales/en/${ns}.json`), JSON.stringify(translations))
+      }
+      expect((await runRenameKey(config, oldKey, newKey)).success).toBe(true)
+      return readFile(join(testDir, 'test.tsx'), 'utf-8')
+    }
+
+    it('renames calls with braces in the options', async () => {
+      const code = await rename(lines(
+        "t('key', { defaultValue: 'Hi {{name}}', name })",
+        "t('key', 'Hi {{user.name}}', { user: { name: 'Jan' } })",
+        "t('key', { name: `{`, ns: 'translation' })",
+        "t('key', { name, // don't {",
+        "  size: 1 / 2 /* it's */ })",
+        "t('key', { ns: 'other', user: { name: 'Jan' } })"
+      ), { translation: { key: 'Hi {{name}}' } }, 'key', 'key2')
+
+      expect(code).toBe(lines(
+        "t('key2', { defaultValue: 'Hi {{name}}', name })",
+        "t('key2', 'Hi {{user.name}}', { user: { name: 'Jan' } })",
+        "t('key2', { name: `{`, ns: 'translation' })",
+        "t('key2', { name, // don't {",
+        "  size: 1 / 2 /* it's */ })",
+        "t('key', { ns: 'other', user: { name: 'Jan' } })"
+      ))
+    })
+
+    it('renames calls with a trailing comma', async () => {
+      const code = await rename(lines(
+        "t('key',)",
+        't(',
+        "  'key',",
+        "  'Default',",
+        ')',
+        't(',
+        "  'key',",
+        '  { name },',
+        ')'
+      ), { translation: { key: 'Value' } }, 'key', 'key2')
+
+      expect(code).toBe(lines(
+        "t('key2',)",
+        't(',
+        "  'key2',",
+        "  'Default',",
+        ')',
+        't(',
+        "  'key2',",
+        '  { name },',
+        ')'
+      ))
+    })
+
+    it('renames a string in braces in the i18nKey attribute', async () => {
+      const code = await rename(lines(
+        "<Trans i18nKey={'key'} />",
+        '<Trans i18nKey={ "key" } />',
+        '<Trans i18nKey={key} />'
+      ), { translation: { key: 'Value' } }, 'key', 'key2')
+
+      expect(code).toBe(lines(
+        "<Trans i18nKey={'key2'} />",
+        '<Trans i18nKey={ "key2" } />',
+        '<Trans i18nKey={key} />'
+      ))
+    })
+
+    it('moves calls with nested options and trailing commas to another namespace', async () => {
+      const code = await rename(lines(
+        "t('key', { defaultValue: 'Hi {{name}}', name })",
+        "t('key',)",
+        "t('key', { user: { name: 'Jan' } },)",
+        "t('key', {",
+        '  name, // who',
+        '})'
+      ), { translation: { key: 'Hi {{name}}' } }, 'key', 'other:key')
+
+      expect(code).toBe(lines(
+        "t('key', { defaultValue: 'Hi {{name}}', name, ns: 'other' })",
+        "t('key', { ns: 'other' })",
+        "t('key', { user: { name: 'Jan' }, ns: 'other' },)",
+        "t('key', { ns: 'other', name, // who",
+        ' })'
+      ))
+    })
+
+    it('removes the ns option from between other options', async () => {
+      const code = await rename(lines(
+        "t('key', { count, ns: 'other', name })",
+        "t('key', { user: { name: 'Jan' }, ns: 'other' })",
+        "t('key', { ns: 'other' },)"
+      ), { other: { key: 'Value' } }, 'other:key', 'key')
+
+      expect(code).toBe(lines(
+        "t('key', {count, name})",
+        "t('key', {user: { name: 'Jan' }})",
+        "t('key')"
+      ))
+    })
+  })
 })
