@@ -5,6 +5,24 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- fix(rename-key): find the calls with the parser that `extract` uses instead of regular expressions. Calls with nested
+  options (`t('key', { user: { name } })`), with `{{name}}` in a `defaultValue`, with a trailing comma or with the options
+  in a variable are renamed again: since 1.39.5 they were skipped, and the command still reported success. To finish a
+  rename that was left half done, run the same command again before the next `extract`. Thanks to @leoschifrin for the
+  report and the cases ([#391](https://github.com/i18next/i18next-cli/pull/391))
+- fix(rename-key): a call belongs to the namespace that `extract` reads for it. `rename-key common:title common:heading`
+  also renames `t('title')` under `useTranslation('common')`, with its `keyPrefix`, and leaves the calls of other
+  namespaces alone. When the key moves to another namespace, `<Trans>` gets its `ns` added, changed or removed too, and
+  `i18nKey={'key'}` is found
+- fix(rename-key): list the places that can't be renamed safely, with file and line: a key in a variable, an `ns` that is
+  not known, `$t(key)` in a default value
+- fix(rename-key): in `.vue` and `.svelte` files, a call is matched with what the plugin gives `extract`, so the namespace
+  of `useTranslation` counts there too
+- fix(rename-key): write a key with a quote in it as valid code, keep the spacing and comments of the other options, and
+  write no file when one can't be read
+
 ## 1.100.0
 
 - docs(localize): the agent prompt (`localize --print-agent-prompt`) names Astro: the guide, `i18next-cli-plugin-astro`

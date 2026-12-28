@@ -20,7 +20,7 @@ export function findFirstTokenIndex (code: string): number {
     // Skip single-line comment
     if (ch === '/' && code[i + 1] === '/') {
       i += 2
-      while (i < code.length && code[i] !== '\n') i++
+      while (i < code.length && !/[\n\r\u2028\u2029]/.test(code[i])) i++
       continue
     }
     // Skip multi-line comment
@@ -187,27 +187,34 @@ export function normalizeSpansToCharIndices (ast: any, code: string): void {
 const TEXT_TOKENS = new Set(['StringLiteral', 'TemplateElement', 'RegExpLiteral', 'JSXText'])
 
 /**
- * Returns `code` with the text of every string, template chunk, regex literal,
- * JSX text and the hashbang line blanked out (line breaks kept, so offsets and
- * lines stay the same). Every `//` and `/*` left in it starts a real comment.
+ * The ranges of every string, template chunk, regex literal, JSX text and the
+ * hashbang line, with the type of the token, in the order of the code.
  *
  * `ast` spans must already be normalised to character indices of `code`
  * (see {@link normalizeSpansToCharIndices}).
  */
-export function blankTextTokens (ast: any, code: string): string {
-  const ranges: Array<[number, number]> = []
-  if (ast.interpreter != null) ranges.push([0, code.search(/\n|$/)])
+export function textTokenRanges (ast: any, code: string): Array<[number, number, string]> {
+  const ranges: Array<[number, number, string]> = []
+  if (ast.interpreter != null) ranges.push([0, code.search(/\n|$/), 'Interpreter'])
   const visit = (node: any): void => {
     if (!node || typeof node !== 'object') return
     if (Array.isArray(node)) return node.forEach(visit)
     if (TEXT_TOKENS.has(node.type) && node.span) {
-      ranges.push([node.span.start, node.span.end])
+      ranges.push([node.span.start, node.span.end, node.type])
       return
     }
     for (const key in node) if (key !== 'span') visit(node[key])
   }
   visit(ast.body)
-  ranges.sort((a, b) => a[0] - b[0])
+  return ranges.sort((a, b) => a[0] - b[0])
+}
+
+/**
+ * Returns `code` with the text of every string, template chunk, regex literal,
+ * JSX text and the hashbang line blanked out (line breaks kept, so offsets and
+ * lines stay the same). Every `//` and `/*` left in it starts a real comment.
+ */
+export function blankTextTokens (ast: any, code: string, ranges = textTokenRanges(ast, code)): string {
   let out = ''
   let pos = 0
   for (const [start, end] of ranges) {

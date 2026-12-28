@@ -1,12 +1,12 @@
 import { glob } from 'glob'
 import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
-import type { I18nextToolkitConfig, Logger, Plugin, RenameKeyResult } from './types.js'
+import type { I18nextToolkitConfig, Logger, RenameKeyResult } from './types.js'
 import { ConsoleLogger } from './utils/logger.js'
 import { loadTranslationFile, serializeTranslationFile, getOutputPath, getNamespaceFromOutputPath, inferFormatFromPath } from './utils/file-utils.js'
 import { getNestedKeys, getNestedValue, setNestedValue, naturalLanguageRegexFor, storedKeySeparator } from './utils/nested-object.js'
 import { shouldShowFunnel, recordFunnelShown } from './utils/funnel-msg-tracker.js'
-import { findKeys } from './extractor/core/key-finder.js'
+import { escapeRegex, scanSource, type KeyParts as BaseKeyParts, type RenamedSource, type SourceRename } from './rename-key-source.js'
 import { styleText } from 'node:util'
 
 const pluralSuffixes = ['zero', 'one', 'two', 'few', 'many', 'other']
@@ -50,7 +50,7 @@ function findForms (translations: any, key: string, config: I18nextToolkitConfig
  * This function performs a comprehensive key rename operation:
  * 1. Validates the old and new key names
  * 2. Checks for conflicts in translation files
- * 3. Updates all occurrences in source code (AST-based)
+ * 3. Updates all occurrences in source code (AST-based), and names the ones it can't rename
  * 4. Updates all translation files for all locales
  * 5. Preserves the original translation values
  *
@@ -98,7 +98,10 @@ export async function runRenameKey (
   // Parse namespace from keys
   const oldParts = parseKeyWithNamespace(oldKey, config)
   const newParts = parseKeyWithNamespace(newKey, config)
-  oldParts.contexts = newParts.contexts = await findContextValues(oldParts, config)
+  // The context values the code uses with the old key. A context form (`friend_male`) can't be told from another key
+  // (`friend_list`) by its name, so only the values the extractor generates variants for count.
+  const source = await scanSource({ ...config, extract: { ...config.extract, input: sourcePatterns(config) } }, oldParts, new RegExp(`${pluralSuffixRegex(config)}$`))
+  oldParts.contexts = newParts.contexts = source.contexts
 
   // Check for conflicts in translation files
   const conflicts = await checkConflicts(newParts, config)
@@ -128,7 +131,18 @@ export async function runRenameKey (
   logger.info(`🔍 Scanning for usages of "${oldKey}"...`)
 
   // Find and update source files
-  const sourceResults = await updateSourceFiles(oldParts, newParts, config, dryRun, namespaceKeyMap, logger)
+  const oldForms = formRegex(oldParts.key, config, oldParts.contexts)
+  const { results: sourceResults, left } = await updateSourceFiles(source.renameInFile, {
+    from: oldParts,
+    to: newParts,
+    isOldKey: key => key === oldParts.key || oldForms.test(key),
+    hasOldKey: namespace => namespaceHasKey(namespaceKeyMap.get(namespace), oldParts, config),
+    isGroup: namespace => {
+      const keys = [...namespaceKeyMap.get(namespace) ?? []]
+      return !keys.includes(oldParts.key) && keys.some(k => k.startsWith(`${oldParts.key}${config.extract.keySeparator ?? '.'}`))
+    },
+    toSegments: key => keyToSegments(key, config)
+  }, config, dryRun, logger)
 
   // Update translation files
   const translationResults = await updateTranslationFiles(oldParts, newParts, config, dryRun, namespaceKeyMap, logger)
@@ -142,8 +156,13 @@ export async function runRenameKey (
 
     // Show locize funnel after successful rename
     await printLocizeFunnel()
-  } else if (totalChanges === 0) {
+  } else if (totalChanges === 0 && left.length === 0) {
     logger.info(`\n⚠️  No usages found for "${oldKey}"`)
+  }
+
+  if (left.length > 0) {
+    logger.warn(`\n⚠️  "${oldKey}" could not be renamed here, please check:`)
+    for (const place of left) logger.warn(`   ${place}`)
   }
 
   return {
@@ -170,38 +189,9 @@ async function printLocizeFunnel () {
   return recordFunnelShown('rename-key')
 }
 
-interface KeyParts {
-  namespace?: string
-  key: string
-  fullKey: string
-  explicitNamespace?: boolean
+interface KeyParts extends BaseKeyParts {
   /** The context values the code uses with the old key (`male` for `friend_male`) */
   contexts?: string[]
-}
-
-/**
- * The context values the code uses with `parts.key`, from the extractor. A context form (`friend_male`) can't be told
- * from another key (`friend_list`) by its name, so only the values the extractor generates variants for count.
- */
-async function findContextValues (parts: KeyParts, config: I18nextToolkitConfig): Promise<string[]> {
-  const contextSeparator = config.extract.contextSeparator ?? '_'
-  const pluralSuffix = new RegExp(`${pluralSuffixRegex(config)}$`)
-  const values = new Set<string>()
-  const collector: Plugin = {
-    name: 'rename-key-context-values',
-    onKeySubmitted (k) {
-      if (k.contextBaseKey !== parts.key || k.ns !== parts.namespace) return
-      const rest = k.key.slice(parts.key.length).replace(pluralSuffix, '')
-      if (rest.startsWith(contextSeparator) && rest.length > contextSeparator.length) values.add(rest.slice(contextSeparator.length))
-    }
-  }
-  const silent: Logger = { info () {}, warn () {}, error () {} }
-  try {
-    await findKeys({ ...config, extract: { ...config.extract, input: sourcePatterns(config) }, plugins: [...(config.plugins ?? []), collector] }, silent)
-  } catch {
-    // nothing to scan: rename without context forms
-  }
-  return [...values]
 }
 
 function parseKeyWithNamespace (key: string, config: I18nextToolkitConfig): KeyParts {
@@ -337,32 +327,56 @@ async function buildNamespaceKeyMap (config: I18nextToolkitConfig): Promise<Map<
   return map
 }
 
+/** Whether the flattened keys of a namespace have a key: itself, keys nested in it, or its plural and context forms. */
+function namespaceHasKey (keys: Set<string> | undefined, { key, contexts }: KeyParts, config: I18nextToolkitConfig): boolean {
+  if (!keys) return false
+  const nestedPrefix = `${key}${String(config.extract.keySeparator ?? '.')}`
+  const forms = formRegex(key, config, contexts)
+  return keys.has(key) || [...keys].some(k => k.startsWith(nestedPrefix) || forms.test(k))
+}
+
+/** The segments a key is stored under: one for a flat key ("Loading...", or a natural-language key). */
+function keyToSegments (key: string, config: I18nextToolkitConfig): string[] {
+  const separator = newKeySeparatorOf(key, config)
+  return separator === false ? [key] : key.split(separator)
+}
+
+/** The separator a new key is stored with, the way the extractor would store it, or `false` for a flat key. */
+function newKeySeparatorOf (key: string, config: I18nextToolkitConfig): string | false {
+  const keySeparator = config.extract.keySeparator ?? '.'
+  const { nsSeparator } = config.extract
+  return storedKeySeparator(key, keySeparator, naturalLanguageRegexFor(typeof nsSeparator === 'string' ? nsSeparator : ':', keySeparator))
+}
+
 async function updateSourceFiles (
-  oldParts: KeyParts,
-  newParts: KeyParts,
+  renameInFile: (file: string, code: string, rename: SourceRename, isDryRun: boolean) => RenamedSource,
+  rename: SourceRename,
   config: I18nextToolkitConfig,
   dryRun: boolean,
-  namespaceKeyMap: Map<string, Set<string>>,
   logger: Logger
-): Promise<Array<{ path: string; changes: number }>> {
+): Promise<{ results: Array<{ path: string; changes: number }>; left: string[] }> {
   const defaultIgnore = ['node_modules/**']
   const userIgnore = Array.isArray(config.extract.ignore)
     ? config.extract.ignore
     : config.extract.ignore ? [config.extract.ignore] : []
 
-  const normalizedPatterns = sourcePatterns(config)
-
   // glob accepts array of patterns; do not force cwd to avoid accidental path rewriting
-  const sourceFiles = await glob(normalizedPatterns, {
+  const sourceFiles = await glob(sourcePatterns(config), {
     ignore: [...defaultIgnore, ...userIgnore],
     nodir: true
   })
 
   const results: Array<{ path: string; changes: number }> = []
+  const left: string[] = []
 
-  for (const file of sourceFiles) {
-    const code = await readFile(file, 'utf-8')
-    const { newCode, changes } = await replaceKeyInSource(code, oldParts, newParts, config, namespaceKeyMap)
+  // Nothing is written before all files are read: an error leaves no rename half done
+  const renamed: Array<RenamedSource & { file: string }> = []
+  for (const file of sourceFiles.sort()) {
+    renamed.push({ file, ...renameInFile(file, await readFile(file, 'utf-8'), rename, dryRun) })
+  }
+
+  for (const { file, code: newCode, changes, left: leftInFile } of renamed) {
+    left.push(...leftInFile)
 
     if (changes > 0) {
       if (!dryRun) {
@@ -377,329 +391,7 @@ async function updateSourceFiles (
     logger.info(`\n📝 Source file changes: ${results.length} file${results.length === 1 ? '' : 's'}`)
   }
 
-  return results
-}
-
-async function replaceKeyInSource (
-  code: string,
-  oldParts: KeyParts,
-  newParts: KeyParts,
-  config: I18nextToolkitConfig,
-  namespaceKeyMap: Map<string, Set<string>>
-): Promise<{ newCode: string; changes: number }> {
-  // Simpler and robust regex-based replacement that covers tests' patterns
-  return replaceKeyWithRegex(code, oldParts, newParts, config, namespaceKeyMap)
-}
-
-function replaceKeyWithRegex (
-  code: string,
-  oldParts: KeyParts,
-  newParts: KeyParts,
-  config: I18nextToolkitConfig,
-  namespaceKeyMap: Map<string, Set<string>>
-): { newCode: string; changes: number } {
-  let changes = 0
-  let newCode = code
-  const nsSeparator = config.extract.nsSeparator ?? ':'
-  // The namespace parseKeyWithNamespace gives a key without a prefix: compare against this, not the raw
-  // option, or a move out of or into the default namespace changes no call when defaultNS is not set.
-  const defaultNS = config.extract.defaultNS || 'translation'
-
-  const configuredFunctions = config.extract.functions || ['t', '*.t']
-
-  // An optional string default value after the key: t('key', 'Default') or t('key', 'Default', { ... })
-  const stringLiteral = ['\'', '"', '`'].map(q => `${q}(?:[^${q}\\\\]|\\\\.)*${q}`).join('|')
-  const defaultValueArg = `(?:\\s*,\\s*(?:${stringLiteral}))?`
-
-  // Helper to create function-prefix regex fragment
-  const fnPrefixToRegex = (fnPattern: string) => {
-    if (fnPattern.startsWith('*.')) {
-      const suffix = fnPattern.slice(2)
-      return `\\b[\\w$]+\\.${escapeRegex(suffix)}`
-    }
-    if (fnPattern.endsWith('.*')) {
-      const prefix = fnPattern.slice(0, -2)
-      return `\\b${escapeRegex(prefix)}\\.[\\w$]+`
-    }
-    return `\\b${escapeRegex(fnPattern)}`
-  }
-
-  // Helper: check whether the old key exists in a given namespace (from the prebuilt map)
-  const hasKeyInNamespace = (ns?: string) => {
-    if (!ns) return false
-    const set = namespaceKeyMap.get(ns)
-    if (!set) return false
-
-    // exact key match
-    if (set.has(oldParts.key)) return true
-
-    // nested keys using keySeparator, e.g. "key.one", "key.other"
-    const keySeparator = config.extract.keySeparator ?? '.'
-    const nestedPrefix = `${oldParts.key}${String(keySeparator)}`
-    for (const s of set) {
-      if (s.startsWith(nestedPrefix)) return true
-    }
-
-    // plural keys like "key_one", "key_other"
-    const flatPluralRegex = formRegex(oldParts.key, config, oldParts.contexts)
-    for (const s of set) {
-      if (flatPluralRegex.test(s)) return true
-    }
-
-    return false
-  }
-
-  for (const fnPattern of configuredFunctions) {
-    const prefix = fnPrefixToRegex(fnPattern)
-
-    //
-    // 1) If moving TO the defaultNS, remove the explicit ns option and update key in one go.
-    //    Only if the old key exists in the old namespace.
-    //
-    if (
-      oldParts.namespace && newParts.namespace &&
-      oldParts.namespace !== newParts.namespace &&
-      defaultNS === newParts.namespace &&
-      hasKeyInNamespace(oldParts.namespace)
-    ) {
-      const nsRegexToDefault = new RegExp(
-        `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\bns\\s*:\\s*(['"\`])${escapeRegex(oldParts.namespace)}\\3([^}]*)\\}\\s*\\)`,
-        'g'
-      )
-      newCode = newCode.replace(nsRegexToDefault, (match, keyQ, beforeNs, nsQ, afterNs) => {
-        changes++
-        const obj = (beforeNs + afterNs).replace(/,?\s*$/, '').replace(/^\s*,?/, '').trim()
-        let updated = match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${keyQ}${newParts.key}${keyQ}`)
-
-        if (obj) {
-          updated = updated.replace(/\{[^}]*\}(?=\s*\)$)/, `{${obj}}`)
-        } else {
-          updated = updated.replace(/\s*,\s*\{[^}]*\}\s*\)$/, ')')
-        }
-
-        return updated
-      })
-    }
-
-    //
-    // 2) Handle calls that include an options object with ns: 'oldNs'.
-    //    This covers both:
-    //      - renames *inside the same namespace* (ns stays the same, key changes),
-    //      - renames *across namespaces* (ns changes to new namespace OR removed if new default).
-    //    Only run if old namespace actually contains the key (to avoid touching unrelated ns calls).
-    //
-    if (oldParts.namespace && newParts.namespace && hasKeyInNamespace(oldParts.namespace)) {
-      const nsRegexFullKey = new RegExp(
-        `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\bns\\s*:\\s*(['"\`])${escapeRegex(oldParts.namespace)}\\3([^}]*)\\}\\s*\\)`,
-        'g'
-      )
-
-      newCode = newCode.replace(nsRegexFullKey, (match, keyQ, beforeNs, nsQ, afterNs) => {
-        changes++
-        // remaining props except ns
-        const obj = (beforeNs + afterNs).replace(/,?\s*$/, '').replace(/^\s*,?/, '').trim()
-
-        // start by replacing the key (preserve original quote style)
-        let updated = match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${keyQ}${newParts.key}${keyQ}`)
-
-        if (oldParts.namespace === newParts.namespace) {
-          // same namespace: only the key changes, the options (ns included) stay as written
-        } else {
-          // moving across namespaces
-          if (defaultNS === newParts.namespace) {
-            // moving INTO the default namespace -> remove the ns property
-            if (obj) {
-              updated = updated.replace(/\{[^}]*\}(?=\s*\)$)/, `{${obj}}`)
-            } else {
-              updated = updated.replace(/\s*,\s*\{[^}]*\}\s*\)$/, ')')
-            }
-          } else {
-            // replace ns value to new namespace
-            updated = updated.replace(new RegExp(`(\\bns\\s*:\\s*['"\`])${escapeRegex(oldParts.namespace ?? '')}(['"\`])`), `$1${newParts.namespace ?? ''}$2`)
-          }
-        }
-
-        return updated
-      })
-    }
-
-    // 3a) Replace occurrences where the call uses an explicitly namespaced string
-    //     literal like t('ns:key') while the CLI rename was invoked with the
-    //     key without namespace (oldKey='key').
-    //
-    // Run this when the CLI was given a bare key and either the key OR the namespace
-    // is changing. However, if the file contains a bare usage of the key (e.g.
-    // t('key')), we must NOT touch explicit ns:key occurrences — leave them alone.
-    if (
-      oldParts.namespace &&
-      !oldParts.explicitNamespace &&
-      (newParts.key !== oldParts.key || newParts.namespace !== oldParts.namespace)
-    ) {
-      // If the current file contains a bare usage of the old key, skip changing explicit ns:key.
-      const bareUsageRegex = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1`, 'g')
-      if (!bareUsageRegex.test(code)) {
-        const nsSepStr = nsSeparator === false ? ':' : String(nsSeparator)
-        const prefixed = `${escapeRegex(String(oldParts.namespace))}${escapeRegex(nsSepStr)}${escapeRegex(oldParts.key)}`
-        const regexPrefixed = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${prefixed}\\1`, 'g')
-
-        newCode = newCode.replace(regexPrefixed, (match) => {
-          changes++
-          const replacement = newParts.explicitNamespace
-            ? newParts.fullKey
-            : `${oldParts.namespace}${nsSepStr}${newParts.key}`
-          return match.replace(`${oldParts.namespace}${nsSepStr}${oldParts.key}`, replacement)
-        })
-      }
-    }
-
-    //
-    // 3b) fullKey (explicitly namespaced string in call): only when user supplied a namespaced target
-    //
-    if (oldParts.fullKey && oldParts.explicitNamespace) {
-      const regexFull = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.fullKey)}\\1`, 'g')
-      newCode = newCode.replace(regexFull, (match) => {
-        changes++
-        const replacementKey = (oldParts.fullKey.includes(nsSeparator || ':') ? newParts.fullKey : newParts.key)
-        return match.replace(oldParts.fullKey, replacementKey)
-      })
-    }
-
-    //
-    // 4) Selector / bracket forms
-    //
-    {
-      const dotRegex = new RegExp(`${prefix}\\s*\\(\\s*\\(?\\s*([a-zA-Z_$][\\w$]*)\\s*\\)?\\s*=>\\s*\\1\\.${escapeRegex(oldParts.key)}\\s*\\)`, 'g')
-      newCode = newCode.replace(dotRegex, (match) => {
-        changes++
-        return match.replace(`.${oldParts.key}`, `.${newParts.key}`)
-      })
-
-      const bracketRegex = new RegExp(`${prefix}\\s*\\(\\s*\\(?\\s*([a-zA-Z_$][\\w$]*)\\s*\\)?\\s*=>\\s*\\1\\s*\\[\\s*(['"\`])${escapeRegex(oldParts.key)}\\2\\s*\\]\\s*\\)`, 'g')
-      newCode = newCode.replace(bracketRegex, (match) => {
-        changes++
-        const replacementKey = newParts.key
-        if (/^[A-Za-z_$][\w$]*$/.test(replacementKey)) {
-          return match.replace(new RegExp(`\\[\\s*['"\`]${escapeRegex(oldParts.key)}['"\`]\\s*\\]`), `.${replacementKey}`)
-        } else {
-          return match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `$1${replacementKey}$1`)
-        }
-      })
-    }
-
-    //
-    // 4.5) Calls with an options object but without an `ns` property.
-    //      - When renaming inside the effective default namespace (key -> key2),
-    //        update t('key', { ... }) -> t('key2', { ... }).
-    //      - When moving FROM the default namespace to another namespace,
-    //        add the ns property into the options object: t('key', { ... })
-    //        -> t('key', { ..., ns: 'newNs' }).
-    //
-    // eslint-disable-next-line no-lone-blocks
-    {
-      // 4.5a) Moving FROM defaultNS to another namespace: add ns to options object.
-      if (
-        oldParts.namespace && newParts.namespace &&
-        oldParts.namespace !== newParts.namespace &&
-        defaultNS === oldParts.namespace &&
-        hasKeyInNamespace(oldParts.namespace)
-      ) {
-        const regexOptionsNoNs = new RegExp(
-          `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\}\\s*\\)`,
-          'g'
-        )
-        newCode = newCode.replace(regexOptionsNoNs, (match, q, objContents) => {
-          // If object already contains ns, skip (other branches handle it).
-          if (/\bns\s*:\s*['"`]/.test(objContents)) return match
-          changes++
-          const obj = objContents.replace(/,?\s*$/, '').trim()
-          const newObj = obj ? `${obj}, ns: '${newParts.namespace}'` : `ns: '${newParts.namespace}'`
-          // replace the key and the object contents (preserve spacing minimally)
-          return match
-            .replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${q}${newParts.key}${q}`)
-            .replace(/\{[^}]*\}(?=\s*\)$)/, `{ ${newObj} }`)
-        })
-      }
-
-      // 4.5b) Same-namespace rename where call already has options object (no ns):
-      //        t('key', { user: 'name' }) -> t('key2', { user: 'name' })
-      if (oldParts.namespace === newParts.namespace && oldParts.namespace === defaultNS) {
-        const regexKeyWithOptions = new RegExp(
-          `${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*,\\s*\\{([^}]*)\\}\\s*\\)`,
-          'g'
-        )
-        newCode = newCode.replace(regexKeyWithOptions, (match, q, objContents) => {
-          // don't touch objects that already explicitly set ns (handled elsewhere)
-          if (/\bns\s*:\s*['"`]/.test(objContents)) return match
-          changes++
-          return match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${q}${newParts.key}${q}`)
-        })
-      }
-    }
-
-    //
-    // 5) Special-case: moving FROM defaultNS to another namespace for bare calls.
-    //    Add ns option for bare calls. This must happen *before* the plain bare-call replacement
-    //    so the final call includes the ns option.
-    //
-    if (
-      oldParts.namespace && newParts.namespace &&
-      oldParts.namespace !== newParts.namespace &&
-      defaultNS === oldParts.namespace &&
-      hasKeyInNamespace(oldParts.namespace)
-    ) {
-      const regexKeyWithParen = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*\\)`, 'g')
-      newCode = newCode.replace(regexKeyWithParen, (match, quote) => {
-        changes++
-        return match
-          .replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${quote}${newParts.key}${quote}`)
-          .replace(/\s*\)$/, `, { ns: '${newParts.namespace}' })`)
-      })
-    }
-
-    //
-    // 6) Bare calls without options: fn('key') -> fn('newKey')
-    //    Apply this replacement only when the old key's namespace is the
-    //    default namespace (`defaultNS` above).
-    //    This preserves previous behaviour: default-namespace bare-calls are
-    //    considered "key form" and should be rewritten even when the translation
-    //    file exists but the specific key isn't present.
-    //
-    // eslint-disable-next-line no-lone-blocks
-    {
-      if (oldParts.namespace === defaultNS) {
-        const regexKeyNoOptions = new RegExp(`${prefix}\\s*\\(\\s*(['"\`])${escapeRegex(oldParts.key)}\\1${defaultValueArg}\\s*\\)`, 'g')
-        newCode = newCode.replace(regexKeyNoOptions, (match, q) => {
-          changes++
-          const replacementKey = newParts.key
-          return match.replace(new RegExp(`(['"\`])${escapeRegex(oldParts.key)}\\1`), `${q}${replacementKey}${q}`)
-        })
-      }
-    }
-
-    //
-    // 7) JSX i18nKey attribute (handles both fullKey and key)
-    //
-    {
-      const jsxPatterns = [
-        { orig: oldParts.fullKey, regex: new RegExp(`i18nKey=(['"\`])${escapeRegex(oldParts.fullKey)}\\1`, 'g') },
-        { orig: oldParts.key, regex: new RegExp(`i18nKey=(['"\`])${escapeRegex(oldParts.key)}\\1`, 'g') }
-      ]
-      for (const p of jsxPatterns) {
-        newCode = newCode.replace(p.regex, (match, q) => {
-          changes++
-          const nsSepStr = nsSeparator === false ? ':' : nsSeparator
-          const replacement = (p.orig === oldParts.fullKey && oldParts.fullKey.includes(nsSepStr)) ? newParts.fullKey : newParts.key
-          return `i18nKey=${q}${replacement}${q}`
-        })
-      }
-    }
-  }
-
-  return { newCode, changes }
-}
-
-function escapeRegex (str: string): string {
-  return str.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return { results, left }
 }
 
 async function updateTranslationFiles (
@@ -714,32 +406,9 @@ async function updateTranslationFiles (
   const keySeparator = config.extract.keySeparator ?? '.'
   // Write the new key the way the extractor would store it (flat for "Loading..." or
   // natural-language keys), and remove the old one the way it is actually stored.
-  const nsSeparator = config.extract.nsSeparator
-  const naturalLanguageRegex = naturalLanguageRegexFor(typeof nsSeparator === 'string' ? nsSeparator : ':', keySeparator)
-  const newKeySeparator = storedKeySeparator(newParts.key, keySeparator, naturalLanguageRegex)
+  const newKeySeparator = newKeySeparatorOf(newParts.key, config)
   const oldKeySeparatorIn = (translations: any): string | false =>
     Object.prototype.hasOwnProperty.call(translations, oldParts.key) ? false : keySeparator
-
-  // Helper: determine whether a flattened key-set indicates presence of `baseKey`.
-  const namespaceHasKey = (set: Set<string> | undefined, baseKey: string): boolean => {
-    if (!set) return false
-    // exact key (for scalar or object)
-    if (set.has(baseKey)) return true
-
-    // nested keys using keySeparator, e.g. "key.one", "key.other"
-    const nestedPrefix = `${baseKey}${String(keySeparator)}`
-    for (const s of set) {
-      if (s.startsWith(nestedPrefix)) return true
-    }
-
-    // plural keys like "key_one", "key_other"
-    const flatPluralRegex = formRegex(baseKey, config, oldParts.contexts)
-    for (const s of set) {
-      if (flatPluralRegex.test(s)) return true
-    }
-
-    return false
-  }
 
   // Decide candidate namespaces to inspect:
   // - If the old key was explicitly namespaced in the CLI (oldParts.explicitNamespace),
@@ -750,7 +419,7 @@ async function updateTranslationFiles (
     candidateNamespaces.push(oldParts.namespace)
   } else {
     for (const [ns, set] of namespaceKeyMap.entries()) {
-      if (namespaceHasKey(set, oldParts.key)) candidateNamespaces.push(ns)
+      if (namespaceHasKey(set, oldParts, config)) candidateNamespaces.push(ns)
     }
   }
 

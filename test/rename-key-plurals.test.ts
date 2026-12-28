@@ -269,7 +269,7 @@ describe('runRenameKey (plurals', () => {
       const result = await runRenameKey(config, 'ns2:key', 'key')
 
       expect(result.success).toBe(true)
-      expect(await readFile(join(testDir, 'test.ts'), 'utf-8')).toBe("t('key', {count: 1})")
+      expect(await readFile(join(testDir, 'test.ts'), 'utf-8')).toBe("t('key', { count: 1 })")
       const ns1 = JSON.parse(await readFile(join(testDir, 'locales/en/ns1.json'), 'utf-8'))
       expect(ns1).toEqual({ 'key-one': 'item', 'key-other': 'items' })
     })

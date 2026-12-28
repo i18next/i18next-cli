@@ -474,11 +474,6 @@ program
         }
         process.exit(1)
       }
-
-      const totalChanges = result.sourceFiles.reduce((sum, f) => sum + f.changes, 0)
-      if (totalChanges === 0) {
-        console.log(styleText('yellow', `\n⚠️  No usages found for "${oldKey}"`))
-      }
     } catch (error) {
       console.error(styleText('red', 'Error renaming key:'), error)
       process.exit(1)

@@ -704,7 +704,7 @@ const d = t(\`old.key\`)`
       expect((await runRenameKey(config, 'ns2:other', 'ns1:other')).success).toBe(true)
 
       expect(await readFile(join(testDir, 'test.ts'), 'utf-8')).toBe(
-        "t('key', 'Default', { ns: 'ns2' })\nt('other', 'Hi {{name}}', {name})"
+        "t('key', 'Default', { ns: 'ns2' })\nt('other', 'Hi {{name}}', { name })"
       )
     })
   })
@@ -1535,7 +1535,7 @@ const d = t(\`old.key\`)`
 
     expect((await runRenameKey(config, 'other:title', 'translation:title')).success).toBe(true)
     updatedCode = await readFile(join(testDir, 'test.ts'), 'utf-8')
-    expect(updatedCode).toContain("t('title', {defaultValue: 'Title'})")
+    expect(updatedCode).toContain("t('title', { defaultValue: 'Title' })")
     expect(updatedCode).toContain("t('title')\n")
   })
 
