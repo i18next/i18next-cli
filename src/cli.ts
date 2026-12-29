@@ -19,7 +19,7 @@ import { runRenameKey } from './rename-key.js'
 import { runInstrumenter } from './instrumenter/index.js'
 import { runLocalize } from './localize/index.js'
 import { getNestedKeys, getNestedValue } from './utils/nested-object.js'
-import { toGlobPatterns } from './utils/file-utils.js'
+import { toGlobIgnore, toGlobPatterns } from './utils/file-utils.js'
 import type { I18nextToolkitConfig, TranslationResult } from './types.js'
 
 const program = new Command()
@@ -92,7 +92,7 @@ program
         // build ignore list (configured + derived from output template)
         const configuredIgnore = toArray(config.extract.ignore)
         const derivedIgnore = deriveOutputIgnore(config.extract.output)
-        const ignoreGlobs = [...configuredIgnore, ...derivedIgnore].filter(Boolean)
+        const ignoreGlobs = toGlobIgnore(config.extract.input, [...configuredIgnore, ...derivedIgnore].filter(Boolean))
         // Watch the static base folder of each input glob, not the files that exist at
         // startup, so files created later are extracted and deleted ones drop their keys.
         const inputGlobs: string[] = toArray(config.extract.input).map((g: string) => g.replace(/^\.\//, ''))

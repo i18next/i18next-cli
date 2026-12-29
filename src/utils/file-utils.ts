@@ -1,5 +1,6 @@
 import { mkdir, readFile, writeFile, access } from 'node:fs/promises'
-import { basename, dirname, extname, relative, resolve, normalize, sep } from 'node:path'
+import { basename, dirname, extname, isAbsolute, relative, resolve, normalize, sep } from 'node:path'
+import { glob } from 'glob'
 import { minimatch } from 'minimatch'
 import { createJiti } from 'jiti'
 import type { I18nextToolkitConfig } from '../types.js'
@@ -371,4 +372,35 @@ export function inferFormatFromPath (
 export function toGlobPatterns (patterns: string | string[]): string[] {
   return (Array.isArray(patterns) ? patterns : [patterns])
     .map(pattern => /^(?:[a-z]:\\|\\\\[^\\])/i.test(pattern) ? pattern.replace(/\\/g, '/') : pattern)
+}
+
+/**
+ * Ignore patterns for the files that `input` finds. `glob` matches them against the path from the working directory,
+ * where `**` stands for no `..`: for an input that leads out of it (`../../packages/ui/**`), a pattern like
+ * `**\/dist/**` is repeated from each folder above, up to the highest one the input reaches.
+ */
+export function toGlobIgnore (input: string | string[], ignore: string[]): string[] {
+  const levels = Math.max(0, ...toGlobPatterns(input).map(pattern => {
+    const path = isAbsolute(pattern) ? relative(process.cwd(), pattern).replace(/\\/g, '/') : pattern
+    return path.match(/(?:^|[/{,])\.\.(?=\/)/g)?.length ?? 0
+  }))
+  return ignore.flatMap(pattern => pattern.startsWith('**/')
+    ? Array.from({ length: levels + 1 }, (_, level) => '../'.repeat(level) + pattern)
+    : [pattern])
+}
+
+/**
+ * The files of the `input` patterns, without those of `ignore` and without `node_modules` in any folder. A pattern that
+ * names `node_modules` means it (`node_modules/@acme/ui/src/**`): for its files only `ignoreForNamed` applies instead.
+ */
+export async function findInputFiles (input: string | string[], ignore: string[] = [], ignoreForNamed: string[] = []): Promise<string[]> {
+  const patterns = toGlobPatterns(input)
+  // `!**\/node_modules/**` and `!(node_modules)/**` leave it out
+  const isNamed = (pattern: string): boolean => !/^!(?!\()/.test(pattern) && pattern.replace(/!\([^)]*\)/g, '').includes('node_modules')
+  const find = async (found: string[], defaults: string[]): Promise<string[]> => found.length === 0
+    ? []
+    // A directory named e.g. `abc.tsx` matches the input globs; reading it throws EISDIR
+    : await glob(found, { ignore: toGlobIgnore(found, [...defaults, ...ignore].filter(Boolean)), cwd: process.cwd(), nodir: true })
+  const files = await find(patterns.filter(p => !isNamed(p)), ['**/node_modules/**'])
+  return [...new Set([...files, ...await find(patterns.filter(isNamed), ignoreForNamed)])]
 }

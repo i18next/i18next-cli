@@ -1,4 +1,3 @@
-import { glob } from 'glob'
 import type { Expression } from '@swc/core'
 import type { ExtractedKey, Logger, I18nextToolkitConfig, ASTVisitorHooks } from '../../types.js'
 import { processFile, preScanFile } from './extractor.js'
@@ -7,7 +6,7 @@ import { initializePlugins, createPluginContext, ConflictError } from '../plugin
 import { ASTVisitors } from './ast-visitors.js'
 import { ExpressionResolver } from '../parsers/expression-resolver.js'
 import { getTsConfigAliases } from '../../config.js'
-import { toGlobPatterns } from '../../utils/file-utils.js'
+import { findInputFiles } from '../../utils/file-utils.js'
 
 /**
  * Main function for finding translation keys across all source files in a project.
@@ -144,35 +143,14 @@ export async function findKeys (
 }
 
 /**
- * Processes source files using glob patterns from configuration.
- * Excludes node_modules by default and resolves relative to current working directory.
- *
- * @param config - The i18next toolkit configuration object
- * @returns Promise resolving to array of file paths to process
+ * The source files of `extract.input`. `node_modules` is left out, unless a pattern names it, either to extract from a
+ * package that ships translatable sources (#213) or to let the type-aware resolver read a dependency's `.d.ts` (#294).
  *
  * @internal
  */
 async function processSourceFiles (config: I18nextToolkitConfig): Promise<string[]> {
-  // `node_modules` is ignored by default, but a user who explicitly globs into it
-  // means it, either to extract from a package that ships translatable sources
-  // (#213) or to let the type-aware resolver read a dependency's `.d.ts` (#294).
-  const inputPatterns = Array.isArray(config.extract.input) ? config.extract.input : [config.extract.input]
-  const defaultIgnore = inputPatterns.some(p => typeof p === 'string' && p.includes('node_modules'))
-    ? []
-    : ['node_modules/**']
-
-  // Normalize the user's ignore option into an array
-  const userIgnore = Array.isArray(config.extract.ignore)
-    ? config.extract.ignore
-    : config.extract.ignore ? [config.extract.ignore] : []
-
-  const files = await glob(toGlobPatterns(inputPatterns), {
-    // Combine default ignore patterns with user-configured ones
-    ignore: [...defaultIgnore, ...userIgnore],
-    cwd: process.cwd(),
-    // A directory named e.g. `abc.tsx` matches the input globs
-    nodir: true,
-  })
+  const { input, ignore } = config.extract
+  const files = await findInputFiles(input, ([] as string[]).concat(ignore ?? []))
   // glob's order is not stable across runs, and when two call sites give one key
   // different defaults the file visited first wins, so sort for reproducible output (#296)
   return files.sort()

@@ -16,6 +16,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `t('greeting') + ', ' + name`, once for the whole template. Markup (`` `<b>${t('title')}</b>` ``), URLs, paths and
   `mailto:` links (`` `${base}/${t('slug')}` ``) are not reported
   ([#392](https://github.com/i18next/i18next-cli/issues/392))
+- fix: `extract`, `lint`, `rename-key`, `instrument` and `types` skip `node_modules` in every folder. With an `input` like
+  `packages/**/*.tsx` or `../../packages/ui/**/*.tsx`, they read `packages/ui/node_modules` too: keys of dependencies got
+  into the translation files, and `rename-key` and `instrument` could change files there. The next `extract` removes such
+  keys as unused. An input that names `node_modules` (`node_modules/@acme/ui/src/**`) is read as before, and no longer
+  turns the skipping off for the other inputs
+- fix: an `ignore` pattern that starts with `**/` (`**/dist/**`) also holds for files outside the working directory, which
+  an input such as `../../packages/ui/**` reaches. Keys that are only used in such files go with the next `extract`
 
 ## 1.100.1
 

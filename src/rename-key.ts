@@ -3,7 +3,7 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 import type { I18nextToolkitConfig, Logger, RenameKeyResult } from './types.js'
 import { ConsoleLogger } from './utils/logger.js'
-import { loadTranslationFile, serializeTranslationFile, getOutputPath, getNamespaceFromOutputPath, inferFormatFromPath } from './utils/file-utils.js'
+import { loadTranslationFile, serializeTranslationFile, getOutputPath, getNamespaceFromOutputPath, inferFormatFromPath, findInputFiles } from './utils/file-utils.js'
 import { getNestedKeys, getNestedValue, setNestedValue, naturalLanguageRegexFor, storedKeySeparator } from './utils/nested-object.js'
 import { shouldShowFunnel, recordFunnelShown } from './utils/funnel-msg-tracker.js'
 import { escapeRegex, scanSource, type KeyParts as BaseKeyParts, type RenamedSource, type SourceRename } from './rename-key-source.js'
@@ -355,16 +355,8 @@ async function updateSourceFiles (
   dryRun: boolean,
   logger: Logger
 ): Promise<{ results: Array<{ path: string; changes: number }>; left: string[] }> {
-  const defaultIgnore = ['node_modules/**']
-  const userIgnore = Array.isArray(config.extract.ignore)
-    ? config.extract.ignore
-    : config.extract.ignore ? [config.extract.ignore] : []
-
-  // glob accepts array of patterns; do not force cwd to avoid accidental path rewriting
-  const sourceFiles = await glob(sourcePatterns(config), {
-    ignore: [...defaultIgnore, ...userIgnore],
-    nodir: true
-  })
+  const ignore = ([] as string[]).concat(config.extract.ignore ?? [])
+  const sourceFiles = await findInputFiles(sourcePatterns(config), ignore, ['node_modules/**'])
 
   const results: Array<{ path: string; changes: number }> = []
   const left: string[] = []

@@ -241,7 +241,7 @@ describe('extractor: type-aware resolution across imports (issue #294)', () => {
       })
 
       const keys = await extractKeys()
-      expect(sourceGlobIgnore).toContain('node_modules/**')
+      expect(sourceGlobIgnore).toContain('**/node_modules/**')
       // The union is unresolvable, so nothing is written at all
       expect(keys).toBeUndefined()
     })

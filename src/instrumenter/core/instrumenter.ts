@@ -1,5 +1,4 @@
 import { readFile, writeFile, mkdir, access } from 'node:fs/promises'
-import { glob } from 'glob'
 import { extname, dirname, join, relative, resolve, isAbsolute } from 'node:path'
 import { parse } from '@swc/core'
 import type { Module } from '@swc/types'
@@ -14,7 +13,7 @@ import { createSpinnerLike } from '../../utils/wrap-ora.js'
 import { ConsoleLogger } from '../../utils/logger.js'
 import { ignoredAttributeSet, ignoredTags, importAliases, jsxElementName, resolveElementAttributes, translatableAttributeSet, translatablePropertySet } from '../../utils/jsx-attributes.js'
 import { normalizeSpansToCharIndices, collectIgnoredLineRanges } from '../../extractor/parsers/ast-utils.js'
-import { getOutputPath, isWorkspaceRoot, readProjectDeps, toGlobPatterns } from '../../utils/file-utils.js'
+import { getOutputPath, isWorkspaceRoot, readProjectDeps, findInputFiles } from '../../utils/file-utils.js'
 import { findKeys } from '../../extractor/core/key-finder.js'
 import { matchesFunctionPattern } from '../../extractor/utils/function-matcher.js'
 import { classifyNextFiles, hookWorksOnServer, inOwnPackage, projectPath, realPath, withProjectFiles, type NextFileKind } from './next-files.js'
@@ -3316,20 +3315,11 @@ function getCalleeName (callee: any): string | null {
 async function getSourceFilesForInstrumentation (config: I18nextToolkitConfig): Promise<string[]> {
   // Stories, mocks and fixtures hold sample data, not the app's texts
   const defaultIgnore = [
-    'node_modules/**', 'dist/**', 'build/**', '.next/**',
+    'dist/**', 'build/**', '.next/**',
     '**/*.{stories,story,storybook}.*', '**/__mocks__/**', '**/__fixtures__/**', '**/__tests__/**'
   ]
-
-  const userIgnore = Array.isArray(config.extract.ignore)
-    ? config.extract.ignore
-    : config.extract.ignore ? [config.extract.ignore] : []
-
-  return await glob(toGlobPatterns(config.extract.input), {
-    ignore: [...defaultIgnore, ...userIgnore],
-    cwd: process.cwd(),
-    // A directory named e.g. `abc.tsx` matches the input globs
-    nodir: true
-  })
+  const ignore = defaultIgnore.concat(config.extract.ignore ?? [])
+  return await findInputFiles(config.extract.input, ignore, ['node_modules/**'])
 }
 
 /**
