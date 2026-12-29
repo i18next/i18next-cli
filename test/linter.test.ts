@@ -1,3 +1,4 @@
+/* eslint-disable no-template-curly-in-string */
 import { vol } from 'memfs'
 import { resolve } from 'node:path'
 import { vi, describe, it, expect, beforeEach, afterEach } from 'vitest'
@@ -1979,6 +1980,60 @@ describe('Linter (core logic)', () => {
     expect(result.message).toContain('No issues found.')
   })
 
+  // --- Hardcoded text in template literals (issue #392) ---
+
+  describe('template literals (issue #392)', () => {
+    const lint = async (jsx: string, extract: Partial<I18nextToolkitConfig['extract']> = {}, lintConfig?: I18nextToolkitConfig['lint']) => {
+      vol.fromJSON({ '/src/App.tsx': `const a = (\n${jsx}\n)` })
+      const result = await runLinter({ ...mockConfig, extract: { ...mockConfig.extract, ...extract }, lint: lintConfig })
+      return (result.files['/src/App.tsx'] ?? []).map(i => `${i.line} ${i.text}`)
+    }
+
+    it.each([
+      ['<p>{`Backtick child`}</p>', ['2 Backtick child']],
+      ['<p>{`(${n}%)`}</p>', ['2 %)']],
+      ['<img alt={`Chart`} />', ['2 Chart']],
+      ['<img alt={`Chart of ${n} items`} />', ['2 Chart of', '2 items']],
+      ['<p>{`\n  Hello ${name},\n  welcome back`}</p>', ['3 Hello', '3 ,\n  welcome back']],
+      ['<p>{`It\\u2019s ${n}`}</p>', ['2 It\u2019s']],
+    ])('reports the text of %s', async (jsx, issues) => {
+      expect(await lint(jsx)).toEqual(issues)
+    })
+
+    it('reports the same as for the JSX text it stands for', async () => {
+      for (const text of ['Chart of # items', '# / #', '#%', '- #', '#px wide', '#, #', '12 #', 'https://example.com/# x']) {
+        const template = await lint(`<p>{\`${text.replaceAll('#', '${n}')}\`}</p>`)
+        const jsx = await lint(`<p>${text.replaceAll('#', '{n}')}</p>`)
+        expect(template, text).toEqual(jsx)
+      }
+    })
+
+    it.each([
+      '<p>{`${n}`}</p>',
+      '<p>{`${first} ${last}`}</p>',
+      '<p>{`https://example.com/${id}?tab=edit page`}</p>',
+      '<p>{`/files/${id}?as=raw data`}</p>',
+      '<p>{`{{count}}`}</p>',
+      '<p className={`big ${size} button`} key={`row ${n}`}>{x}</p>',
+      '<Trans>{`Hello ${name}`}</Trans>',
+      '<code>{`npm install ${name}`}</code>',
+      '<p>{css`color: ${red} thing`}</p>',
+      '<p>{format(`Hello ${name}`)}</p>',
+    ])('reports nothing for %s', async (jsx) => {
+      expect(await lint(jsx, { ignoredTags: ['code'] })).toEqual([])
+    })
+
+    it.each(['\n', '\r\n'])('reports the line of the text with %j', async (eol) => {
+      const code = ['<><p>{`', '', 'Hello ${name},', '  how are you`}</p>', '<p>{`', 'Static`}</p>', '<p>{`\\', 'Continued ${n}`}</p></>'].join(eol)
+      const issues = await lint(code)
+      expect(issues.map(i => i.replace(/\r?\n/g, '|'))).toEqual(['4 Hello', '4 ,|  how are you', '7 Static', '9 Continued'])
+    })
+
+    it('leaves JSX children alone when only attributes are checked', async () => {
+      expect(await lint('<img alt={`Chart of ${n}`} title={`Title ${n}`}>{`Child ${n}`}</img>', {}, { acceptedAttributes: ['alt'], acceptedTags: [] })).toEqual(['2 Chart of'])
+    })
+  })
+
   // --- String concatenation in translations (issue #275) ---
 
   describe('lint.ignoredFunctions (issue #382)', () => {
@@ -2067,6 +2122,48 @@ describe('Linter (core logic)', () => {
     it('does NOT flag concatenation inside t() arguments (dynamic key)', async () => {
       const issues = await concatIssues("const s = t('prefix.' + suffix)")
       expect(issues).toHaveLength(0)
+    })
+
+    it.each([
+      "const s = `${t('account')} ${id}`",
+      "const s = ` · ${t('account')} ${id}`",
+      "const s = `${t('a')}${t('b')}`",
+      "const s = `${t('email')}:`",
+      "const s = `${(t('a') as string)} b`",
+      "const s = `${t('a') + b} c`",
+      "const s = `a ${`${t('b')} c`}`",
+      "const s = `${t('a')} b` + c",
+      "const s = <p>{`${t('account')} ${id}`}</p>",
+      "const s = `${(t('a') + b)} c`",
+      "const s = `${t('a') + b} and ${t('c') + d}`",
+      "const s = (t('a') + b) + c",
+      "const s = sql`select ${t('a') + b} as c`",
+      "const s = html`<b>${`${t('a')}: `}</b> ${value}`",
+    ])('flags it once (issue #392): %s', async (code) => {
+      expect(await concatIssues(code)).toHaveLength(1)
+    })
+
+    it.each([
+      "const s = `${t('a')}`",
+      "const s = ` ${t('a')}\\n`",
+      'const s = `${name}, ${id}`',
+      "const s = `/${t('slug')}/${id}`",
+      "const s = `${base}/${t('slug')}`",
+      "const s = `#${t('anchor')}`",
+      "const s = `tel:${t('phone')}`",
+      "const s = `mailto:${mail}?subject=${t('subject')}`",
+      "const s = `<b>${t('title')}</b>`",
+      "const s = `<${t('title')}>`",
+      "const s = `${arr.indexOf(t('x'))} items`",
+      'const s = t(`prefix.${suffix}`)',
+      "const s = gql`query ${t('a')} b`",
+      'type Key = `a.${string}`',
+    ])('does NOT flag (issue #392): %s', async (code) => {
+      expect(await concatIssues(code)).toHaveLength(0)
+    })
+
+    it('still flags a + inside markup in a template literal', async () => {
+      expect(await concatIssues("const s = `<p>${t('a') + x}</p>`")).toHaveLength(1)
     })
 
     it('does NOT flag plain concatenation with no t() call', async () => {

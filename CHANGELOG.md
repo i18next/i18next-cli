@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## Unreleased
+
+- feat(lint): hardcoded text in a template literal is reported like the same text in quotes, as a JSX child and in the
+  checked attributes. With expressions, its static parts count like JSX text: `` alt={`Chart of ${n} items`} `` reports
+  "Chart of" and "items". A template that starts with a URL or `/` is skipped as a whole. These are errors, so a run that
+  passed can fail: `npx i18next-cli lint --update-baseline` accepts the ones you have for now. Thanks @TenPotatoes
+  ([#392](https://github.com/i18next/i18next-cli/issues/392))
+- feat(lint): the string concatenation warning also covers template literals: `` `${t('greeting')}, ${name}` `` like
+  `t('greeting') + ', ' + name`, once for the whole template. Markup (`` `<b>${t('title')}</b>` ``), URLs, paths and
+  `mailto:` links (`` `${base}/${t('slug')}` ``) are not reported
+  ([#392](https://github.com/i18next/i18next-cli/issues/392))
+
 ## 1.100.1
 
 - fix(rename-key): find the calls with the parser that `extract` uses instead of regular expressions. Calls with nested

@@ -370,8 +370,10 @@ const PUNCTUATION_ONLY_RE = /^[:.!?,;\-–—…·/|&()[\]{}"'«»„“”‘�
  * languages that reorder, inflect, or gender the pieces.
  *
  * Flags two patterns:
- *   JS  — a `+` expression where an operand is a t() call:
+ *   JS  — a `+` expression where an operand is a t() call, or a template literal
+ *         with one:
  *           t('greeting') + ', ' + name
+ *           `${t('greeting')}, ${name}`
  *   JSX — a sentence split across ≥2 adjacent translation units (a <Trans>
  *         component or a `{t(...)}` expression) rendered as direct siblings:
  *           <p><Trans>Hello</Trans> <Trans>World</Trans></p>
@@ -430,9 +432,10 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
   }
 
   // Is `node` a translated-string operand of a concatenation? True when it is a
-  // t() call, or a `+` chain that itself contains one. Deliberately does NOT
-  // descend into other call/member expressions, so `arr.indexOf(t('x')) + 1`
-  // (numeric +, t() used only as a lookup argument) is not flagged.
+  // t() call, or a `+` chain or template literal that itself contains one.
+  // Deliberately does NOT descend into other call/member expressions, so
+  // `arr.indexOf(t('x')) + 1` (numeric +, t() used only as a lookup argument)
+  // is not flagged.
   const isTranslatedConcatOperand = (node: any): boolean => {
     let n = node?.expression ?? node
     // Unwrap parenthesis / TS assertion wrappers.
@@ -444,8 +447,27 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
     if (n.type === 'BinaryExpression' && n.operator === '+') {
       return isTranslatedConcatOperand(n.left) || isTranslatedConcatOperand(n.right)
     }
-    return false
+    return isTranslatedTemplate(n)
   }
+
+  // A template literal that joins a t() call with text or another value:
+  // `${t('greeting')}, ${name}`, but not `${t('greeting')}` alone. Markup
+  // (`<b>${t('title')}</b>`) and a URL or path (`${base}/${t('slug')}`,
+  // `?q=${t('term')}`) are no sentence. A template literal type (`a.${string}`)
+  // has the same node type, but no expressions.
+  const isTranslatedTemplate = (node: any): boolean => {
+    if (node.type !== 'TemplateLiteral' || !node.expressions?.some(isTranslatedConcatOperand)) return false
+    const text = node.quasis.map(templateText).join('\0').trim()
+    const isMarkup = /<\/?[a-z\0]/i.test(text)
+    const isAddress = isUrlOrPath(text) || /^(?:\S*(?:[/#]|[?&][^\s=]+=)|(?:mailto|tel|sms):)\S*$/.test(text)
+    return !/^\0?$/.test(text) && !isMarkup && !isAddress
+  }
+
+  // Does `node` join a translated string with something else?
+  const isTranslatedConcat = (node: any): boolean =>
+    node?.type === 'BinaryExpression' && node.operator === '+'
+      ? isTranslatedConcatOperand(node.left) || isTranslatedConcatOperand(node.right)
+      : !!node && isTranslatedTemplate(node)
 
   const getJsxName = (el: any): string | null => {
     const nameNode = el?.opening?.name ?? el?.name
@@ -456,21 +478,25 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
     return null
   }
 
-  const walk = (node: any, parent: any) => {
+  // `parentJoins`: the parent is (part of) a concatenation that is already reported
+  const walk = (node: any, parent: any, parentJoins: boolean) => {
     if (!node || typeof node !== 'object') return
 
-    // JS: `+` concatenation involving a t() call. Only report the outermost `+`
-    // of a chain (skip when the parent is also a `+`) so one chain = one issue.
-    if (concatEnabled && node.type === 'BinaryExpression' && node.operator === '+') {
-      const parentIsPlus = parent?.type === 'BinaryExpression' && parent.operator === '+'
-      if (!parentIsPlus && (isTranslatedConcatOperand(node.left) || isTranslatedConcatOperand(node.right))) {
-        issues.push({
-          text: 'Avoid string concatenation in translations. Use a single string with placeholders instead.',
-          line: lineOf(node),
-          type: 'concatenation',
-          severity,
-        })
-      }
+    // JS: `+` or a template literal joining a t() call with something else. Only
+    // report the outermost one of a chain, so one chain = one issue. A tagged
+    // template (gql`…`) gets its parts one by one and joins nothing itself.
+    const isInsideChain = /^(?:Parenthesis|TsAs|TsNonNull|TsConst)/.test(node.type) ||
+      (node.type === 'BinaryExpression' && node.operator === '+' && parent?.type === 'BinaryExpression' && parent.operator === '+')
+    const joins = isInsideChain
+      ? parentJoins
+      : concatEnabled && parent?.type !== 'TaggedTemplateExpression' && isTranslatedConcat(node)
+    if (joins && !parentJoins) {
+      issues.push({
+        text: 'Avoid string concatenation in translations. Use a single string with placeholders instead.',
+        line: lineOf(node),
+        type: 'concatenation',
+        severity,
+      })
     }
 
     // JSX: a sentence split across ≥2 adjacent translation units rendered as
@@ -528,14 +554,14 @@ function lintConcatenation (ast: any, code: string, config: I18nextToolkitConfig
       if (key === 'span') continue
       const child = node[key]
       if (Array.isArray(child)) {
-        for (const item of child) walk(item, node)
+        for (const item of child) walk(item, node, joins)
       } else if (child && typeof child === 'object') {
-        walk(child, node)
+        walk(child, node, joins)
       }
     }
   }
 
-  walk(ast, null)
+  walk(ast, null, false)
   return issues
 }
 
@@ -1125,12 +1151,15 @@ export async function runLinterCli (
 
 const isUrlOrPath = (text: string) => /^(https|http|\/\/|^\/)/.test(text)
 
+/** The text of a static part of a template literal, its escapes resolved. */
+const templateText = (quasi: any): string => quasi.cooked ?? quasi.raw
+
 /**
  * Analyzes an AST to find potentially hardcoded strings that should be translated.
  *
  * This function traverses the syntax tree looking for:
  * 1. JSX text nodes with translatable content
- * 2. String literals in JSX attributes that might need translation
+ * 2. String and template literals in JSX attributes that might need translation
  *
  * It applies several filters to reduce false positives:
  * - Ignores content inside Trans components (already handled)
@@ -1293,6 +1322,18 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
     return false
   }
 
+  // JSX text worth reporting: no single character, ellipsis, URL, number or interpolation
+  const isLintableText = (value: string): boolean => {
+    const text = value.trim()
+    return text.length > 1 && text !== '...' && !isUrlOrPath(text) && isNaN(Number(text)) && !text.startsWith('{{')
+  }
+
+  // The static parts of a template literal with expressions, as the JSX text they would be without it:
+  // `Chart of ${n} items` like `Chart of {n} items`. None for a URL, whose later parts no longer look like one.
+  const templateParts = (node: any): any[] => isUrlOrPath(templateText(node.quasis[0]).trim())
+    ? []
+    : node.quasis.map((q: any) => ({ ...q, value: templateText(q) })).filter((part: any) => isLintableText(part.value))
+
   // --- PHASE 1: Collect all potentially problematic nodes ---
   const walk = (node: any, ancestors: any[]) => {
     if (!node || typeof node !== 'object') return
@@ -1307,22 +1348,20 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
         // attribute-only mode: skip JSXText
       } else {
         const isIgnored = isWithinIgnoredElement(currentAncestors)
-        if (!isIgnored) {
-          const text = node.value.trim()
-          if (text && text.length > 1 && text !== '...' && !isUrlOrPath(text) && isNaN(Number(text)) && !text.startsWith('{{')) {
-            nodesToLint.push(node)
-          }
-        }
+        if (!isIgnored && isLintableText(node.value)) nodesToLint.push(node)
       }
     }
 
-    if (node.type === 'StringLiteral') {
+    if (node.type === 'StringLiteral' || node.type === 'TemplateLiteral') {
+      const hasExpressions = node.type === 'TemplateLiteral' && node.quasis.length > 1
+      // `text` without expressions is a string like "text"
+      const literal = node.type === 'TemplateLiteral' ? { ...node.quasis[0], value: templateText(node.quasis[0]) } : node
       const parent = currentAncestors[currentAncestors.length - 2]
       const grandparent = currentAncestors[currentAncestors.length - 3]
       // Determine whether this attribute is inside any ignored element (handles nested Trans etc.)
       const insideIgnored = isWithinIgnoredElement(currentAncestors)
 
-      // A StringLiteral can be an attribute value in two forms:
+      // A literal can be an attribute value in two forms:
       //   <tag attr="value" />       → parent is JSXAttribute
       //   <tag attr={"value"} />     → parent is JSXExpressionContainer, grandparent is JSXAttribute
       const attrNode = parent?.type === 'JSXAttribute'
@@ -1353,11 +1392,13 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
           : acceptedAttributesSet
             ? (attrNameLower != null && (acceptedAttributesSet.has(attrNameLower) || acceptedAttributePatterns.some(re => re.test(String(rawAttrName)))))
             : (attrNameLower != null ? !ignoredAttributes.has(attrNameLower) && !ignoredAttributePatterns.some(re => re.test(String(rawAttrName))) : false)
-        if (shouldLintAttribute) {
-          const text = node.value.trim()
+        if (shouldLintAttribute && hasExpressions) {
+          nodesToLint.push(...templateParts(node))
+        } else if (shouldLintAttribute) {
+          const text = literal.value.trim()
           // Filter out: empty strings, URLs, numbers, and ellipsis
           if (text && text !== '...' && !isUrlOrPath(text) && isNaN(Number(text))) {
-            nodesToLint.push(node) // Collect the node
+            nodesToLint.push(literal) // Collect the node
           }
         }
       }
@@ -1371,10 +1412,8 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
         // Respect attribute-only mode: when acceptedAttributes is set without acceptedTags,
         // only attribute strings are linted — skip JSX child text.
         if (!attributesOnly) {
-          const text = node.value.trim()
-          if (text && text.length > 1 && text !== '...' && !isUrlOrPath(text) && isNaN(Number(text)) && !text.startsWith('{{')) {
-            nodesToLint.push(node)
-          }
+          if (hasExpressions) nodesToLint.push(...templateParts(node))
+          else if (isLintableText(literal.value)) nodesToLint.push(literal)
         }
       }
     }
@@ -1403,10 +1442,11 @@ function findHardcodedStrings (ast: any, code: string, config: I18nextToolkitCon
     const start = node?.span?.start
     if (typeof start === 'number') {
       // A JSXText span starts right after the preceding tag, so skip its leading
-      // whitespace to report the line the visible text actually sits on.
+      // whitespace to report the line the visible text actually sits on. The value of
+      // a TemplateElement has other line breaks than the file (\r\n is \n in it).
       const offset = node.type === 'JSXText' && typeof node.value === 'string'
         ? node.value.length - node.value.trimStart().length
-        : 0
+        : node.type === 'TemplateElement' ? /^(?:\s|\\\r?\n)*/.exec(code.slice(start, node.span.end))![0].length : 0
       const pos = lineColumnFromOffset(code, start + offset)
       if (pos) {
         issues.push({ text: node.value.trim(), line: pos.line, type: 'hardcoded' })
