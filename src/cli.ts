@@ -414,6 +414,10 @@ program
     }
   })
 
+// the same text as locize-cli's option of this name. It names no default, as it stays in every installed version long
+// after the default of the Locize API changes
+const autoTranslateReviewHelp = 'When auto-translating, true sends the results as review proposals for languages that have review proposals enabled, false does not. Without it, the Locize API\'s default applies.'
+
 program
   .command('locize-sync')
   .description('Synchronize local translations with your Locize project.')
@@ -423,7 +427,7 @@ program
   .option('--dry-run', 'Run the command without making any changes.')
   .option('--cdn-type <standard|pro>', 'Specify the cdn endpoint that should be used (depends on which cdn type you\'ve in your locize project)')
   .option('--auto-translate <true|false>', 'Trigger AI/MT auto-translation of newly synced keys (requires auto-translation enabled in your Locize project; on by default for new projects).')
-  .option('--auto-translate-review <true|false>', 'Route auto-translated segments through the review workflow for languages that have review enabled.')
+  .option('--auto-translate-review <true|false>', autoTranslateReviewHelp)
   .option('--auto-translate-languages <lng1,lng2>', 'Restrict auto-translation to these target languages (comma separated; defaults to all languages).')
   .option('--changed-only', 'Only sync and auto-translate keys that changed on the current git branch compared to the base branch (requires git; deletions are skipped).')
   .option('--base <ref>', 'Base git branch/ref for --changed-only (default: auto-detect origin/HEAD, then main, then master).')
@@ -447,6 +451,7 @@ program
   .command('locize-migrate')
   .description('Migrate local translation files to a new Locize project.')
   .option('--cdn-type <standard|pro>', 'Specify the cdn endpoint that should be used (depends on which cdn type you\'ve in your Locize project)')
+  .option('--auto-translate-review <true|false>', autoTranslateReviewHelp)
   .action(async (options) => {
     const cfgPath = program.opts().config
     const config = await ensureConfig(cfgPath)

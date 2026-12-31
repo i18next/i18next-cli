@@ -84,9 +84,10 @@ all commands.
    then \`npx i18next-cli locize-download\` to pull the AI translations, and
    \`npx i18next-cli status\` to confirm all languages are (near) 100%.
    AI translation is asynchronous; if targets are still empty, wait a minute
-   and re-run locize-download. If they stay empty, the starter credits are
-   used up: tell the developer that further translation needs a subscription
-   or a configured AI/MT provider.
+   and re-run locize-download. If they stay empty, tell the developer the
+   likely reasons: the translations wait in Locize as review proposals, or the
+   starter credits are used up and further translation needs a subscription or
+   a configured AI/MT provider.
 7. Optionally (Locize only) switch runtime loading to i18next-locize-backend
    (CDN delivery, so translation fixes go live without redeploying).
    NEVER put the API key in client-side code, nor in an environment

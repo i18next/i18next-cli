@@ -9,6 +9,7 @@ const mockRunLinter = vi.fn()
 const mockRunInit = vi.fn()
 const mockRunMigrator = vi.fn()
 const mockRunLocizeSync = vi.fn()
+const mockRunLocizeMigrate = vi.fn()
 const mockRunRenameKey = vi.fn()
 const mockRunLocalize = vi.fn()
 
@@ -20,7 +21,7 @@ vi.mock('../src/types-generator', () => ({ runTypesGenerator: mockRunTypesGenera
 vi.mock('../src/linter', () => ({ runLinterCli: mockRunLinter }))
 vi.mock('../src/init', () => ({ runInit: mockRunInit }))
 vi.mock('../src/migrator', () => ({ runMigrator: mockRunMigrator }))
-vi.mock('../src/locize', () => ({ runLocizeSync: mockRunLocizeSync }))
+vi.mock('../src/locize', () => ({ runLocizeSync: mockRunLocizeSync, runLocizeMigrate: mockRunLocizeMigrate }))
 vi.mock('../src/rename-key', () => ({ runRenameKey: mockRunRenameKey }))
 vi.mock('../src/localize/index', () => ({ runLocalize: mockRunLocalize }))
 
@@ -232,6 +233,17 @@ describe('CLI command parsing and dispatching', () => {
         autoTranslateReview: 'true',
         autoTranslateLanguages: 'de,fr',
       })
+    )
+  })
+
+  it('should forward --auto-translate-review on "locize-migrate"', async () => {
+    vi.resetModules()
+    process.argv = ['node', 'cli.ts', 'locize-migrate', '--auto-translate-review', 'false']
+    mockEnsureConfig.mockResolvedValue({})
+    await import('../src/cli')
+    expect(mockRunLocizeMigrate).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ autoTranslateReview: 'false' })
     )
   })
 

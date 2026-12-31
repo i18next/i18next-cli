@@ -544,7 +544,11 @@ export interface I18nextToolkitConfig {
      */
     autoTranslate?: boolean;
 
-    /** Route auto-translated segments through the review workflow for languages that have review enabled (sync only) */
+    /**
+     * When auto-translating, `true` sends the results as review proposals for languages that have review proposals
+     * enabled, `false` does not. Left out, the Locize API's default applies (sync and migrate). `false`, and migrate
+     * in general, require locize-cli >= 12.14.1: older versions drop `false` on sync and reject the option on migrate.
+     */
     autoTranslateReview?: boolean;
 
     /** Restrict auto-translation to these target languages (sync only; defaults to all languages) */

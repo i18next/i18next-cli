@@ -23,6 +23,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   turns the skipping off for the other inputs
 - fix: an `ignore` pattern that starts with `**/` (`**/dist/**`) also holds for files outside the working directory, which
   an input such as `../../packages/ui/**` reaches. Keys that are only used in such files go with the next `extract`
+- feat(locize): `locize-migrate` takes `--auto-translate-review <true|false>` too, and reads `locize.autoTranslateReview`
+  from the config, like `locize-sync`. With one of them set, `locize-migrate` needs locize-cli 12.14.1 or later. So does
+  `false` on `locize-sync`: older versions do not send it
+- fix(locize): a value of `--auto-translate-review` other than `true` or `false` is no longer sent as `false`. locize-cli
+  12.14.0 and later refuses it with a message
+- fix(locize): when `locize-sync`, `locize-download` or `locize-migrate` ask for missing credentials and try again, they
+  keep the other settings of the `locize` block, such as `dryRun`, `cdnType` and `autoTranslateReview`, and propose its
+  `version` instead of `latest`
+- docs: the help of `--auto-translate-review` says what `true` and `false` do, and that without it the Locize API's
+  default applies. When translations are still missing after `localize`, its note and the agent prompt also name review
+  proposals that wait in Locize
 
 ## 1.100.1
 

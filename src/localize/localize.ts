@@ -514,7 +514,7 @@ export async function runLocalize (options: LocalizeOptions = {}, configPath?: s
 
   if (downloadFailed || (autoTranslate && completeness.length > 0 && !isComplete(completeness))) {
     warn('Translations may still be processing — run `i18next-cli locize-download` in a minute.')
-    console.log('      (If targets stay empty, the starter credits of the project may be used up: further translation needs a subscription or a configured AI/MT provider. The project overview in Locize shows the remaining credits.)')
+    console.log('      (If targets stay empty, the starter credits of the project may be used up: further translation needs a subscription or a configured AI/MT provider. The project overview in Locize shows the remaining credits. In languages that have review proposals enabled, translations can also wait in Locize until someone accepts them.)')
   } else if (completeness.length > 0) {
     ok('All languages translated and downloaded.')
   }

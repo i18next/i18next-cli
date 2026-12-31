@@ -81,7 +81,7 @@ async function interactiveCredentialSetup (config: I18nextToolkitConfig): Promis
       type: 'input',
       name: 'version',
       message: 'What version do you want to sync with?',
-      default: 'latest',
+      default: config.locize?.version ?? 'latest',
     },
   ])
 
@@ -227,10 +227,6 @@ function buildArgs (command: string, config: I18nextToolkitConfig, cliOptions: a
     if (autoTranslate !== undefined) {
       commandArgs.push('--auto-translate', String(autoTranslate === true || autoTranslate === 'true'))
     }
-    const autoTranslateReview = cliOptions.autoTranslateReview ?? locizeConfig.autoTranslateReview
-    if (autoTranslateReview !== undefined) {
-      commandArgs.push('--auto-translate-review', String(autoTranslateReview === true || autoTranslateReview === 'true'))
-    }
     const autoTranslateLanguages = cliOptions.autoTranslateLanguages ?? locizeConfig.autoTranslateLanguages
     if (autoTranslateLanguages) {
       const languages = Array.isArray(autoTranslateLanguages) ? autoTranslateLanguages.join(',') : String(autoTranslateLanguages)
@@ -242,6 +238,16 @@ function buildArgs (command: string, config: I18nextToolkitConfig, cliOptions: a
       commandArgs.push('--changed-only', 'true')
       const gitBase = cliOptions.base ?? locizeConfig.changedOnlyBase
       if (gitBase) commandArgs.push('--base', gitBase)
+    }
+  }
+
+  // The two commands that send keys, as given: left out, nothing is sent and the default of the Locize API applies. A
+  // wrong value goes out too, so locize-cli refuses it; turned into false, it would skip the review unnoticed.
+  // Since locize-cli 12.14.1 (older versions drop false on sync and reject the option on migrate).
+  if (command === 'sync' || command === 'migrate') {
+    const autoTranslateReview = cliOptions.autoTranslateReview ?? locizeConfig.autoTranslateReview
+    if (autoTranslateReview !== undefined) {
+      commandArgs.push('--auto-translate-review', String(autoTranslateReview))
     }
   }
 
@@ -359,7 +365,7 @@ async function runLocizeCommand (command: 'sync' | 'download' | 'migrate', confi
       spinner.stop()
       const newCredentials = await interactiveCredentialSetup(effectiveConfig)
       if (newCredentials) {
-        effectiveConfig = { ...effectiveConfig, locize: newCredentials }
+        effectiveConfig = { ...effectiveConfig, locize: { ...effectiveConfig.locize, ...newCredentials } }
 
         spinner.start('Retrying with new credentials...')
         try {

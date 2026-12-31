@@ -164,6 +164,27 @@ describe('locize', () => {
     expect(exitSpy).not.toHaveBeenCalled()
   })
 
+  it('keeps the other locize settings of the config when it retries with new credentials', async () => {
+    const authError: any = new Error('Auth failed')
+    authError.stderr = 'missing required argument'
+    vi.mocked(spawn)
+      .mockResolvedValueOnce({ stdout: 'v1.0.0', stderr: '' } as any)
+      .mockRejectedValueOnce(authError)
+      .mockResolvedValueOnce({ stdout: 'Success!', stderr: '' } as any)
+    vi.mocked(prompt).mockResolvedValue({ projectId: 'new-project-id', apiKey: 'new-api-key', version: 'latest', save: false })
+    mockConfig.locize = { ...mockConfig.locize, version: 'production', autoTranslateReview: false, cdnType: 'pro' }
+    const { runLocizeMigrate } = await import('../src/locize')
+
+    await runLocizeMigrate(mockConfig)
+
+    const retryArgs = vi.mocked(spawn).mock.calls[2][1] as string[]
+    expect(retryArgs).toEqual(expect.arrayContaining(['new-project-id', 'new-api-key']))
+    expect(retryArgs[retryArgs.indexOf('--auto-translate-review') + 1]).toBe('false')
+    expect(retryArgs).toEqual(expect.arrayContaining(['--cdn-type', 'pro']))
+    const questions = vi.mocked(prompt).mock.calls[0][0] as any[]
+    expect(questions.find(q => q.name === 'version').default).toBe('production')
+  })
+
   describe('auto-translate passthrough', () => {
     const getSyncArgs = () => {
       const syncCall = vi.mocked(spawn).mock.calls.find(c => Array.isArray(c[1]) && (c[1] as string[]).includes('sync'))
@@ -201,6 +222,39 @@ describe('locize', () => {
       const args = getSyncArgs()
       expect(args[args.findIndex(a => a === '--auto-translate') + 1]).toBe('true')
       expect(args[args.findIndex(a => a === '--auto-translate-review') + 1]).toBe('true')
+    })
+
+    it('forwards --auto-translate-review as given, for sync and migrate, and nothing when it is left out', async () => {
+      vi.mocked(spawn).mockResolvedValue({ stdout: 'Success!', stderr: '' } as any)
+      const { runLocizeMigrate } = await import('../src/locize')
+      const sentBy = async (run: typeof runLocizeSync, command: string, options?: any) => {
+        vi.mocked(spawn).mockClear()
+        await run(mockConfig, options)
+        const args = vi.mocked(spawn).mock.calls.find(c => Array.isArray(c[1]) && (c[1] as string[]).includes(command))![1] as string[]
+        const idx = args.indexOf('--auto-translate-review')
+        return idx < 0 ? undefined : args[idx + 1]
+      }
+      for (const [run, command] of [[runLocizeSync, 'sync'], [runLocizeMigrate, 'migrate']] as const) {
+        expect(await sentBy(run, command)).toBeUndefined()
+        expect(await sentBy(run, command, { autoTranslateReview: 'false' })).toBe('false')
+        // a wrong value is not turned into false, which would skip the review: locize-cli refuses it
+        expect(await sentBy(run, command, { autoTranslateReview: 'yes' })).toBe('yes')
+        expect(await sentBy(run, command, { autoTranslateReview: 'true' })).toBe('true')
+      }
+      mockConfig.locize = { ...mockConfig.locize, autoTranslateReview: false }
+      for (const [run, command] of [[runLocizeSync, 'sync'], [runLocizeMigrate, 'migrate']] as const) {
+        expect(await sentBy(run, command)).toBe('false')
+        expect(await sentBy(run, command, { autoTranslateReview: 'true' })).toBe('true')
+      }
+    })
+
+    it('does not forward --auto-translate-review for download', async () => {
+      vi.mocked(spawn).mockResolvedValue({ stdout: 'Success!', stderr: '' } as any)
+      const { runLocizeDownload } = await import('../src/locize')
+      mockConfig.locize = { ...mockConfig.locize, autoTranslateReview: true }
+      await runLocizeDownload(mockConfig)
+      const args = vi.mocked(spawn).mock.calls.find(c => Array.isArray(c[1]) && (c[1] as string[]).includes('download'))![1] as string[]
+      expect(args).not.toContain('--auto-translate-review')
     })
 
     it('CLI option takes precedence over config for autoTranslate', async () => {
