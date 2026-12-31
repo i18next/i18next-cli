@@ -771,8 +771,9 @@ export class CallExpressionHandler {
     let body = node.body
 
     // Handle block bodies, e.g., $ => { return $.key; }
-    // swc >=1.16 types function bodies as 'FunctionBody'; older versions used 'BlockStatement'.
-    if (body.type === 'BlockStatement' || (body.type as string) === 'FunctionBody') {
+    // swc >=1.16 types function bodies as 'FunctionBody'; older versions used 'BlockStatement'. Both sides are cast, as
+    // each version of @swc/types knows only one of the two names here.
+    if ((body.type as string) === 'BlockStatement' || (body.type as string) === 'FunctionBody') {
       const returnStmt = (body as any).stmts.find((s: any) => s.type === 'ReturnStatement')
       if (returnStmt?.type === 'ReturnStatement' && returnStmt.argument) {
         body = returnStmt.argument
