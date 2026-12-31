@@ -34,6 +34,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - docs: the help of `--auto-translate-review` says what `true` and `false` do, and that without it the Locize API's
   default applies. When translations are still missing after `localize`, its note and the agent prompt also name review
   proposals that wait in Locize
+- chore(deps): glob 15.0.14 and minimatch 11.0.25 or later, which fix
+  [GHSA-w4g8-mp59-hhc3](https://github.com/advisories/GHSA-w4g8-mp59-hhc3) (glob),
+  [GHSA-p9q2-3w37-w9wr](https://github.com/advisories/GHSA-p9q2-3w37-w9wr),
+  [GHSA-69rp-mmxg-f33g](https://github.com/advisories/GHSA-69rp-mmxg-f33g) and
+  [GHSA-x3pc-7mcg-p4r2](https://github.com/advisories/GHSA-x3pc-7mcg-p4r2) (minimatch). A new install got them
+  already, this also moves a project whose lockfile still holds an older version
 
 ## 1.100.1
 
