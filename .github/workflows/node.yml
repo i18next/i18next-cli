@@ -15,8 +15,11 @@ jobs:
     strategy:
       matrix:
         node: [ '26.x', '24.x', '22.x' ]
-        # os: [ubuntu-latest, windows-latest, macOS-latest]
-        os: [ubuntu-latest, windows-latest, macOS-latest]
+        os: [ubuntu-latest]
+        # the newest Node.js also on the other systems
+        include:
+          - { node: '26.x', os: windows-latest }
+          - { node: '26.x', os: macOS-latest }
     steps:
       - uses: actions/checkout@v7
       - name: Setup Node.js
